@@ -20,6 +20,16 @@ log = logging.getLogger(__name__)
 NT = os.name == "nt"
 NO_WINDOW = 0x08000000                       # CREATE_NO_WINDOW
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + APP_ID
+
+
+def sandbox() -> bool:
+    """True podczas testów (PRO_OPT_HOME): wtedy NIE wolno dotykać prawdziwego pulpitu, Menu Start, rejestru ani działającej aplikacji.
+    To właśnie testy w ZBUDUJ.bat psuły prawdziwe skróty (kierowały je do kasowanego folderu tymczasowego)."""
+    return bool(os.environ.get("PRO_OPT_HOME"))
+
+
+def uninstall_key() -> str:
+    return UNINSTALL_KEY + ("-TEST" if sandbox() else "")
 PUBLISHER = "Diabeł"
 
 _CSIDL_PROGRAMS = 0x0002                     # Menu Start\Programy (użytkownika)
@@ -65,6 +75,13 @@ public static class AderisLnk {
     void SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string pszFileName);
     void GetCurFile([MarshalAs(UnmanagedType.LPWStr)] out string ppszFileName);
   }
+  public static string Read(string lnk) {
+    var r = (IShellLinkW)new CShellLink();
+    ((IPersistFile)r).Load(lnk, 0);
+    var sb = new StringBuilder(1024);
+    r.GetPath(sb, 1024, IntPtr.Zero, 0);
+    return sb.ToString();
+  }
   public static string Create(string lnk, string target, string wd, string icon, string desc) {
     var l = (IShellLinkW)new CShellLink();
     l.SetPath(target); l.SetWorkingDirectory(wd); l.SetIconLocation(icon, 0); l.SetDescription(desc);
@@ -82,6 +99,9 @@ $o = [AderisLnk]::Create($env:POU_LNK, $env:POU_TARGET, $env:POU_WD, $env:POU_IC
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Write-Output ("TARGET=" + $o)
 """
+
+_PS_READ_W = _PS_LINK_W.split("$o = [AderisLnk]::Create")[0] + (
+    '$o = [AderisLnk]::Read($env:POU_LNK)\n[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\nWrite-Output ("TARGET=" + $o)\n')
 
 # Zapasowy sposób (stary): działa tylko dla nazw z liter ze strony kodowej ANSI, dlatego używamy go po krótkiej ścieżce 8.3.
 _PS_LINK = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:POU_LNK);"
@@ -104,6 +124,8 @@ def _short(p: Path) -> str:
 
 
 def _special_folder(csidl: int) -> Optional[Path]:
+    if sandbox():
+        return Path(os.environ["PRO_OPT_HOME"]) / "_shell" / ("Programs" if csidl == _CSIDL_PROGRAMS else "Desktop")
     if not NT:
         return None
     try:
@@ -169,6 +191,21 @@ def create_shortcut(lnk: Path, target: Path, icon: Optional[Path] = None, descri
     return ok
 
 
+def shortcut_ok(lnk: Path, expected: Path) -> bool:
+    """Czy istniejący skrót wskazuje na `expected` (i ten plik istnieje)? Skrót kierujący do kasowanego folderu to właśnie
+    „Problem ze skrótem”. Gdy nie da się go odczytać - uznajemy, że jest zły i trzeba go odtworzyć."""
+    if not lnk.exists():
+        return False
+    if not NT:
+        return True
+    try:
+        code, out = _run_ps(_PS_READ_W, dict(os.environ, POU_LNK=str(lnk)))
+        line = next((ln for ln in out.splitlines() if ln.startswith("TARGET=")), "")
+        return code == 0 and _same_file(line[len("TARGET="):].strip(), expected)
+    except Exception:
+        return False
+
+
 def describe_shortcuts() -> list[str]:
     """Do logu: gdzie są skróty i czy ich cele istnieją (diagnostyka znikających skrótów)."""
     out = []
@@ -228,7 +265,7 @@ def register_uninstall(install_root: Path, version: str, launcher: Path, icon: O
         return False
     try:
         import winreg
-        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, uninstall_key(), 0, winreg.KEY_SET_VALUE) as k:
             def s(name, val):
                 winreg.SetValueEx(k, name, 0, winreg.REG_SZ, str(val))
             s("DisplayName", APP_NAME)
@@ -252,7 +289,7 @@ def unregister_uninstall() -> None:
         return
     try:
         import winreg
-        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, uninstall_key())
     except FileNotFoundError:
         pass
     except Exception as e:
@@ -261,7 +298,7 @@ def unregister_uninstall() -> None:
 
 def stop_running_app() -> None:
     """Zamyka działającą aplikację (przed aktualizacją launchera / odinstalowaniem)."""
-    if not NT:
+    if not NT or sandbox():
         return
     try:
         subprocess.run([system_exe("taskkill"), "/IM", APP_EXE, "/F"], creationflags=NO_WINDOW, timeout=15,

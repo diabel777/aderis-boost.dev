@@ -155,3 +155,16 @@ def test_ask_ai_includes_usage(monkeypatch):
     monkeypatch.setattr(cloud, "_authed", fake)
     out = cloud.ask_ai([{"role": "user", "content": "a"}] * 12, {})
     assert out["usage"]["used"] == 10 and len(out["actions"]) == 1 and len(seen["body"]["messages"]) == 8
+
+
+def test_shell_is_sandboxed_during_tests(tmp_path, monkeypatch):
+    """Regresja: testy nie mogą dotykać prawdziwego pulpitu / Menu Start / rejestru (psuły skróty użytkownika po każdym buildzie)."""
+    from pro_optimizer import shell
+    monkeypatch.setenv("PRO_OPT_HOME", str(tmp_path / "home"))
+    assert shell.sandbox()
+    for p in shell.shortcut_paths().values():
+        assert str(tmp_path) in str(p)
+    assert shell.uninstall_key().endswith("-TEST")
+    shell.stop_running_app()                      # w sandboksie nic nie robi (nie zabija prawdziwej aplikacji)
+    monkeypatch.delenv("PRO_OPT_HOME")
+    assert not shell.sandbox() and not shell.uninstall_key().endswith("-TEST")

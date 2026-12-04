@@ -50,14 +50,14 @@ def ensure(root: Optional[Path] = None, last_shortcut_version: str = "") -> dict
     icon = icon if icon.exists() else None
     existing = shell.shortcut_paths()
     log.info("Samonaprawa: launcher=%s cel=%s %s", lp.exists(), target, "; ".join(shell.describe_shortcuts()))
-    need = (not lp.exists()) or last_shortcut_version != VERSION or any(not p.exists() for p in existing.values())
+    need = (not lp.exists()) or last_shortcut_version != VERSION or any(not shell.shortcut_ok(p, target) for p in existing.values())
     if need:
         made = shell.create_shortcuts(target, icon, True, True)
         fixed["shortcuts"] = bool(made)
     if shell.NT:
         try:
             import winreg
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, shell.UNINSTALL_KEY):
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, shell.uninstall_key()):
                 pass
         except OSError:
             fixed["registry"] = shell.register_uninstall(root, VERSION, target, icon)
