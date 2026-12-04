@@ -8,6 +8,10 @@ from . import automation
 
 PAGES = {"dashboard", "games", "diagnostics", "automation", "cleaner", "system", "speed", "fan", "controllers",
          "antivirus", "drivers", "backups", "downloads", "settings", "assistant"}
+PAGE_TITLES = {"dashboard": "Panel główny", "games": "Gry", "diagnostics": "Napraw problemy", "automation": "Działa samo",
+               "cleaner": "Czyszczenie", "system": "Szybszy Windows i internet", "speed": "Test internetu", "fan": "Wentylatory",
+               "controllers": "Pady i kierownice", "antivirus": "Ochrona", "drivers": "Sterowniki", "backups": "Kopie zapasowe",
+               "downloads": "Pobrane", "settings": "Ustawienia", "assistant": "Asystent AI"}
 TASKS = {"ram", "dns", "clean", "tweaks", "defender", "scan", "app_opt", "game_boost"}
 
 # id -> (etykieta, opis dla okna potwierdzenia)
@@ -42,7 +46,7 @@ def validate(action: dict) -> Optional[dict]:
         if page not in PAGES:
             return None
         clean["page"] = page
-        label = f"Otwórz: {page}"
+        label = f"Otwórz: {PAGE_TITLES.get(page, page)}"
     elif aid == "enable_automation":
         task = str(args.get("task", ""))
         if task not in TASKS:

@@ -203,19 +203,26 @@ def gpu_names_wmi() -> list[str]:
 
 
 def cpu_temp() -> Optional[float]:
-    """Temperatura CPU z ACPI (WMI). Wiele płyt jej nie udostępnia - wtedy None, zamiast zgadywać."""
+    """Temperatura CPU bez własnego sterownika: najpierw licznik Windows (ThermalZone), potem ACPI (WMI).
+    Wiele płyt żadnej nie udostępnia - wtedy None, zamiast zgadywać."""
     if not IS_WINDOWS:
         return None
-    try:
-        out = subprocess.run(
-            [system_exe("powershell"), "-NoProfile", "-Command",
-             "(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop "
-             "| Select -First 1).CurrentTemperature"],
-            capture_output=True, text=True, timeout=15, creationflags=_NOWIN).stdout.strip()
-        v = float(out) / 10 - 273.15
-        return v if 0 < v < 120 else None
-    except Exception:
-        return None
+    scripts = (
+        "(Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction Stop "
+        "| Measure-Object -Property Temperature -Maximum).Maximum",
+        "(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop "
+        "| Select -First 1).CurrentTemperature",
+    )
+    for i, sc in enumerate(scripts):
+        try:
+            out = subprocess.run([system_exe("powershell"), "-NoProfile", "-Command", sc],
+                                 capture_output=True, text=True, timeout=15, creationflags=_NOWIN).stdout.strip()
+            v = float(out) - 273.15 if i == 0 else float(out) / 10 - 273.15
+            if 0 < v < 120:
+                return v
+        except Exception:
+            continue
+    return None
 
 
 @dataclass

@@ -265,3 +265,33 @@ def open_path(path) -> None:
             subprocess.Popen(["xdg-open", str(path)])
     except Exception:
         log.debug("open_path", exc_info=True)
+
+
+def storage_bar(master, app, title: str = "Gdzie zapisywać", on_change: Optional[Callable] = None):
+    """Przełącznik Dysk / Chmura / oba - to samo ustawienie w całej aplikacji (zapisuje się samo)."""
+    from .. import storage
+    box = ctk.CTkFrame(master, fg_color="transparent")
+    top = ctk.CTkFrame(box, fg_color="transparent")
+    top.pack(fill="x")
+    label(top, title + ":", "small", c.muted).pack(side="left", padx=(0, 10))
+    names = {k: v for k, v in storage.MODES}
+    rev = {v: k for k, v in storage.MODES}
+    note = label(box, "", "small", c.muted, wraplength=720)
+
+    def refresh():
+        note.configure(text=storage.mode_note(app.settings))
+
+    def pick(text):
+        app.settings.set("storage_mode", rev[text])
+        refresh()
+        if on_change:
+            on_change()
+    seg = ctk.CTkSegmentedButton(top, values=list(names.values()), command=pick, font=font("small", "bold"),
+                                 selected_color=c.accent, selected_hover_color=c.accent_hover, unselected_color=c.card,
+                                 unselected_hover_color=c.card_hover, text_color=c.text)
+    seg.set(names[storage.mode(app.settings)])
+    seg.pack(side="left")
+    note.pack(fill="x", pady=(4, 0))
+    refresh()
+    box.refresh = lambda: (seg.set(names[storage.mode(app.settings)]), refresh())      # type: ignore[attr-defined]
+    return box

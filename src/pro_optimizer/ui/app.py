@@ -308,6 +308,22 @@ class App(ctk.CTk):
             self._start_pad_keeper()
         self.after(3000, self._hw_tick)
         self.after(20000, self._auto_tick)
+        self.after(90000, self._auto_backup_tick)
+
+    def _auto_backup_tick(self) -> None:
+        """Raz na tydzień robi pełną kopię zapasową sama (dysk / chmura / oba - wg ustawienia). Sprawdza co 6 godzin."""
+        from .. import autobackup
+        if autobackup.due(self.settings):
+            def done(res):
+                where = storage_label(res)
+                self.toast.show(f"Zrobiłem automatyczną kopię zapasową ({where}).", "ok")
+            from .. import storage
+
+            def storage_label(res):
+                return storage.where_label(res["disk"], res["cloud"])
+            self.bg.run(lambda: autobackup.create(self.settings, self.games, "Automatyczna kopia"), done,
+                        lambda e: log.info("Automatyczna kopia nie powiodła się: %s", e))
+        self.after(6 * 3600 * 1000, self._auto_backup_tick)
 
     def cloud_sync(self, fn, ok_msg: Optional[str]) -> None:
         """Cicha synchronizacja z chmurą (tylko gdy zalogowano i włączono). Błąd nie przeszkadza w pracy - trafia do logu."""
@@ -607,6 +623,8 @@ class App(ctk.CTk):
             return self.updater.stage(info, prog)
 
         def done(_path):
+            from .. import downloadlog
+            downloadlog.add("update", f"Aktualizacja {info.version}", "Pobrana, sprawdzona (podpis + SHA-256) i rozpakowana.", "Serwer", getattr(info, "size", 0))
             if getattr(sys, "frozen", False):
                 self._set_update("ready", f"Wersja {info.version} gotowa do instalacji")
                 self.toast.show(f"Pobrano wersję {info.version}. Uruchom ponownie aplikację, aby ją zainstalować.", "ok")
@@ -614,6 +632,8 @@ class App(ctk.CTk):
                 self._set_update("uptodate", "Tryb deweloperski - paczka rozpakowana")
 
         def fail(e: Exception):
+            from .. import downloadlog
+            downloadlog.add("update", f"Aktualizacja {info.version} odrzucona", str(e)[:200], "Serwer", 0, ok=False)
             self._set_update("error", "Pobieranie aktualizacji nie powiodło się.")
             self.toast.show(f"Aktualizacja odrzucona: {e}", "err", 7000)
 

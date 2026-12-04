@@ -170,15 +170,12 @@ class SettingsPage(Page):
         acc = cloud.load_account()
         if acc:
             w.label(self.acc, f"Zalogowano jako {acc['nick']}  ({acc['email']})", "body", c.success).pack(fill="x", padx=22)
-            w.label(self.acc, "Twoje dane (ostatnie 6 testów internetu i 3 kopie zapasowe) są w chmurze i widoczne po zalogowaniu na stronie. "
+            w.label(self.acc, "Kopie zapasowe, raporty i testy internetu zapisują się same. Wybierz, gdzie mają leżeć - "
+                              "na dysku, w chmurze albo w obu miejscach. W chmurze: 3 kopie, 6 testów, 6 raportów i Twoja rozmowa z asystentem. "
                               "Asystent AI jest włączony.", "small", c.muted, wraplength=700).pack(fill="x", padx=22, pady=(2, 6))
-            self.sync_var = tk.BooleanVar(value=bool(self.app.settings.get("cloud_sync", True)))
-            w.switch(self.acc, "Wysyłaj automatycznie testy internetu i kopie zapasowe do chmury", variable=self.sync_var,
-                     command=lambda: self.app.settings.set("cloud_sync", self.sync_var.get())).pack(anchor="w", padx=22, pady=4)
+            w.storage_bar(self.acc, self.app, "Gdzie zapisywać dane").pack(fill="x", padx=22, pady=(2, 4))
             row = ctk.CTkFrame(self.acc, fg_color="transparent")
             row.pack(fill="x", padx=22, pady=(8, 4))
-            w.button(row, "Wyślij najnowszą kopię teraz", self.cloud_push_backup, "primary", height=36, width=230).pack(side="left")
-            w.button(row, "Pobierz kopię z chmury", self.cloud_pull_backup, "ghost", height=36, width=190).pack(side="left", padx=8)
             w.button(row, "Wyloguj", self.cloud_logout, "ghost", height=36, width=100).pack(side="left")
             self.acc_msg = w.label(self.acc, "", "small", c.muted, wraplength=700)
             self.acc_msg.pack(fill="x", padx=22, pady=(4, 16))
@@ -230,45 +227,6 @@ class SettingsPage(Page):
         if w.confirm(self, "Wyloguj", "Wylogować to urządzenie? Dane w chmurze zostają na koncie.", "Wyloguj"):
             cloud.logout()
             self._draw_account()
-
-    def cloud_push_backup(self) -> None:
-        from ... import cloud, snapshot
-        snaps = snapshot.list_snapshots()
-        if not snaps:
-            self._acc_say("Nie masz jeszcze kopii. Utwórz ją na stronie „Kopie zapasowe”.", "warn")
-            return
-        self._acc_say("Wysyłam…")
-        self.app.bg.run(lambda: cloud.sync_snapshot(snaps[0]), lambda _r: self._acc_say("Kopia wysłana do chmury.", "ok"),
-                        lambda e: self._acc_say(str(e), "err"))
-
-    def cloud_pull_backup(self) -> None:
-        from ... import cloud, snapshot
-        self._acc_say("Pobieram listę…")
-
-        def pick(items):
-            items = [i for i in items if i.get("kind") == "backup"]
-            if not items:
-                self._acc_say("W chmurze nie ma jeszcze kopii.", "warn")
-                return
-            it = items[0]            # najnowsza
-            if not w.confirm(self, "Pobierz kopię", f"Pobrać najnowszą kopię z chmury ({it.get('name')})? Pojawi się na liście na stronie „Kopie zapasowe” - nic nie zostanie przywrócone automatycznie.", "Pobierz"):
-                self._acc_say("")
-                return
-
-            def work():
-                import time as _t
-                data = cloud.get_item(int(it["id"]))["data"]
-                dest = snapshot.snapshots_dir() / _t.strftime("%Y%m%d-%H%M%S-chmura")
-                cloud.unpack_to(data, dest)
-                s = snapshot.load(dest)
-                if not s or snapshot.verify(s):
-                    import shutil
-                    shutil.rmtree(dest, ignore_errors=True)
-                    raise cloud.CloudError("Kopia z chmury jest uszkodzona - nie zapisano jej.")
-                return s
-            self.app.bg.run(work, lambda _s: self._acc_say("Pobrano. Znajdziesz ją w „Kopie zapasowe”.", "ok"),
-                            lambda e: self._acc_say(str(e), "err"))
-        self.app.bg.run(lambda: cloud.list_items("backup"), pick, lambda e: self._acc_say(str(e), "err"))
 
     def repair_shortcuts(self) -> None:
         self.repair_msg.configure(text="Naprawiam…", text_color=c.muted)

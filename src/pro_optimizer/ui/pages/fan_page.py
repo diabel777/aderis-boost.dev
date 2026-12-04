@@ -5,15 +5,52 @@ import tkinter as tk
 
 import customtkinter as ctk
 
-from ... import fan as fanmod, hw, winsys
+from ... import fan as fanmod, hw, sensors, winsys
 from .. import theme, widgets as w
 from ..app import Page
 from ..theme import c
 
 
+LV_COLOR = {sensors.OK: "success", sensors.WARN: "warning", sensors.HOT: "danger"}
+
+
+class SensorCard(ctk.CTkFrame):
+    """Karta jednego podzespołu: nazwa, duża liczba, kolorowy status, szczegóły i zdanie po ludzku."""
+
+    def __init__(self, master, title: str):
+        super().__init__(master, corner_radius=14, border_width=1, border_color=c.border, fg_color=c.card)
+        head = ctk.CTkFrame(self, fg_color="transparent", height=1)
+        head.pack(fill="x", padx=16, pady=(14, 0))
+        w.label(head, title.upper(), "small", c.muted, "bold").pack(side="left")
+        self.chip = w.label(head, "", "small", c.success, "bold")
+        self.chip.pack(side="right")
+        self.value = w.label(self, "-", "title", c.text, "bold")
+        self.value.pack(fill="x", padx=16, pady=(2, 0))
+        self.detail = w.label(self, "", "small", c.text, wraplength=215, justify="left")
+        self.detail.pack(fill="x", padx=16)
+        self.bar = w.progress(self)
+        self.bar.set(0)
+        self.bar.pack(fill="x", padx=16, pady=(8, 4))
+        self.hint = w.label(self, "", "small", c.muted, wraplength=215, justify="left")
+        self.hint.pack(fill="x", padx=16, pady=(0, 14))
+
+    def set(self, value: str, detail: str, frac: float, level: int, hint: str) -> None:
+        col = getattr(c, LV_COLOR[level])
+        self.value.configure(text=value)
+        self.detail.configure(text=detail)
+        self.bar.set(max(0.0, min(1.0, frac)))
+        self.bar.configure(progress_color=col)
+        self.chip.configure(text="● " + sensors.LEVEL_WORD[level], text_color=col)
+        self.hint.configure(text=hint)
+
+
+def _gb(n: float) -> str:
+    return f"{n / 2**30:.1f} GB"
+
+
 class FanPage(Page):
-    title = "Wentylatory"
-    subtitle = "Inteligentna krzywa dopasowuje obroty do temperatury karty na bieżąco."
+    title = "Wentylatory i temperatury"
+    subtitle = "Temperatury i obciążenie całego komputera w jednym miejscu - bez nauki, same kolory: zielony dobrze, żółty uwaga, czerwony źle."
 
     def __init__(self, master, app):
         super().__init__(master, app)
@@ -26,6 +63,27 @@ class FanPage(Page):
         self.curve = tk.StringVar(value=cfg.get("curve", "balanced"))
         self.manual = tk.IntVar(value=int(cfg.get("manual", 60)))
 
+        # --- przegląd całego komputera
+        ov = w.card(body)
+        ov.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        self.headline = w.label(ov, "Odczytuję czujniki…", "heading", c.text, "bold")
+        self.headline.pack(fill="x", padx=22, pady=(16, 2))
+        self.headline_sub = w.label(ov, "Odświeża się samo co 2 sekundy.", "small", c.muted)
+        self.headline_sub.pack(fill="x", padx=22)
+        grid = ctk.CTkFrame(ov, fg_color="transparent")
+        grid.pack(fill="x", padx=14, pady=(10, 14))
+        self.cards = {}
+        for i, (key, name) in enumerate((("cpu", "Procesor"), ("gpu", "Karta graficzna"), ("ram", "Pamięć RAM"),
+                                         ("disk", "Dyski"), ("net", "Internet"), ("fans", "Wentylatory"))):
+            grid.grid_columnconfigure(i % 3, weight=1, uniform="sc")
+            card = SensorCard(grid, name)
+            card.grid(row=i // 3, column=i % 3, sticky="nsew", padx=6, pady=6)
+            self.cards[key] = card
+        self.hub = sensors.Hub()
+        self._reading = None
+        self._reading_busy = False
+        w.label(body, "Sterowanie wentylatorem karty graficznej", "heading", c.text, "bold").grid(row=1, column=0, sticky="w", pady=(6, 8))
+
         self.banner = w.card(body, border_color=theme.blend(c.card, c.warning, 0.6))
         self.banner_txt = w.label(self.banner, "", "small", c.text, wraplength=720)
         self.banner_txt.pack(fill="x", padx=20, pady=(12, 6))
@@ -33,7 +91,7 @@ class FanPage(Page):
 
         # --- odczyty
         row = ctk.CTkFrame(body, fg_color="transparent", height=1)
-        row.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+        row.grid(row=3, column=0, sticky="ew", pady=(0, 12))
         for i in range(4):
             row.grid_columnconfigure(i, weight=1, uniform="g")
         self.t_temp = w.StatTile(row, "Temperatura GPU", bar_color=c.warning)
@@ -43,7 +101,7 @@ class FanPage(Page):
         for i, t in enumerate((self.t_temp, self.t_fan, self.t_load, self.t_pwr)):
             t.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 6, 0 if i == 3 else 6))
         self.sub = w.label(body, "", "small", c.muted)
-        self.sub.grid(row=2, column=0, sticky="w", pady=(0, 10))
+        self.sub.grid(row=4, column=0, sticky="w", pady=(0, 10))
 
         # --- procesor i obudowa
         ic = w.card(body)
@@ -58,7 +116,7 @@ class FanPage(Page):
 
         # --- sterowanie
         mc = w.card(body)
-        mc.grid(row=3, column=0, sticky="ew")
+        mc.grid(row=5, column=0, sticky="ew")
         w.label(mc, "Tryb pracy wentylatorów", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 6))
         modes = (("auto", "Automat karty", "Sterownik NVIDIA decyduje sam (ustawienie fabryczne)."),
                  ("smart", "Inteligentny", "Aplikacja co kilka sekund dobiera obroty do temperatury wg krzywej. Chłodniej niż fabrycznie, bez hałasu przy małym obciążeniu."),
@@ -99,6 +157,8 @@ class FanPage(Page):
 
     # ------------------------------------------------------------------
     def on_show(self) -> None:
+        self.hub.slow.start()
+        self._poll()
         nv = hw.nvml()
         msgs = []
         if not nv.available:
@@ -113,7 +173,7 @@ class FanPage(Page):
             msgs.append("Zmiana obrotów wymaga uprawnień administratora. Odczyty działają bez nich.")
         if msgs:
             self.banner_txt.configure(text="  ".join(msgs))
-            self.banner.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+            self.banner.grid(row=2, column=0, sticky="ew", pady=(0, 12))
             if nv.available:
                 self.banner_btn.pack(anchor="w", padx=20, pady=(0, 12))
             else:
@@ -167,7 +227,96 @@ class FanPage(Page):
             x, y = xy(max(tmin, min(tmax, s.temp)), max(20, s.fan))
             cv.create_oval(x - 6, y - 6, x + 6, y + 6, fill=c.accent2, outline="#FFFFFF")
 
+    # ------------------------------------------------------------------ przegląd całego komputera
+    def _poll(self) -> None:
+        if self._reading_busy:
+            return
+        self._reading_busy = True
+
+        def done(r):
+            self._reading_busy = False
+            self._reading = r
+            self._render_overview()
+
+        def fail(_e):
+            self._reading_busy = False
+        self.app.bg.run(self.hub.read, done, fail)
+
+    def _render_overview(self) -> None:
+        r = self._reading
+        if not r:
+            return
+        worst = sensors.OK
+        cd = self.cards
+        # procesor
+        lv = max(sensors.temp_level("cpu", r.cpu_temp), sensors.load_level(r.cpu_load))
+        worst = max(worst, lv)
+        freq = f" • {r.cpu_freq_mhz / 1000:.1f} GHz" if r.cpu_freq_mhz else ""
+        hint = sensors.temp_text("cpu", r.cpu_temp) if r.cpu_temp is not None else \
+            "Temperatury procesora ten komputer nie udostępnia bez specjalnego sterownika (a ten bywa blokowany w grach). " + sensors.load_text(r.cpu_load)
+        cd["cpu"].set(f"{r.cpu_temp:.0f}°C" if r.cpu_temp is not None else f"{(r.cpu_load or 0):.0f}%",
+                      f"Obciążenie {(r.cpu_load or 0):.0f}%{freq} • {r.cpu_cores} rdzeni / {r.cpu_threads} wątków",
+                      (r.cpu_load or 0) / 100, lv, hint)
+        # karta graficzna
+        s = self.app.gpu_sample
+        if s:
+            lv = max(sensors.temp_level("gpu", s.temp), sensors.load_level(s.util))
+            worst = max(worst, lv)
+            cd["gpu"].set(f"{(s.temp or 0):.0f}°C", f"{s.name}\nObciążenie {(s.util or 0):.0f}% • VRAM {_gb(s.mem_used or 0)} / {_gb(s.mem_total or 0)}"
+                          + (f" • {s.power_w:.0f} W" if s.power_w else ""), (s.util or 0) / 100, lv, sensors.temp_text("gpu", s.temp))
+        else:
+            cd["gpu"].set("—", "Brak odczytów", 0, sensors.OK, "Odczyty działają dla kart NVIDIA. Karty AMD i Intel nie udostępniają ich bez własnych sterowników.")
+        # RAM
+        lv = sensors.load_level(r.ram_percent)
+        worst = max(worst, lv)
+        top = ", ".join(f"{n.replace('.exe', '')} {m:.0f}%" for n, m in r.top_procs) or "-"
+        cd["ram"].set(f"{(r.ram_percent or 0):.0f}%", f"Używane {_gb(r.ram_used)} z {_gb(r.ram_total)}\nNajwięcej: {top}",
+                      (r.ram_percent or 0) / 100, lv,
+                      "Gdy ten pasek jest czerwony, pomaga „Zwolnij RAM” na stronie Działa samo." if lv else "Pamięci jest dość.")
+        # dyski
+        temps = [d["temp"] for d in r.disk_drives if d.get("temp") is not None]
+        lv = max([sensors.temp_level("disk", t) for t in temps] or [sensors.OK])
+        lines = []
+        for d in r.disk_drives:
+            health = {"Healthy": "zdrowy", "Warning": "ostrzeżenie", "Unhealthy": "problem"}.get(d["health"], d["health"] or "?")
+            lines.append(f"{d['name']}: " + (f"{d['temp']:.0f}°C, " if d.get("temp") is not None else "") + health)
+            if d["health"] in ("Warning", "Unhealthy"):
+                lv = max(lv, sensors.WARN if d["health"] == "Warning" else sensors.HOT)
+        for dk in r.disks[:4]:
+            lines.append(f"{dk.mount} zajęte {dk.percent:.0f}% (wolne {_gb(dk.total - dk.used)})")
+            if dk.percent >= 95:
+                lv = max(lv, sensors.WARN)
+        lines.append(f"Odczyt {r.disk_read_mbs:.0f} MB/s • zapis {r.disk_write_mbs:.0f} MB/s")
+        worst = max(worst, lv)
+        full = max([dk.percent for dk in r.disks] or [0])
+        cd["disk"].set(f"{max(temps):.0f}°C" if temps else f"{full:.0f}%", "\n".join(lines), full / 100, lv,
+                       sensors.temp_text("disk", max(temps)) if temps else "Temperatury dysku Windows tu nie podaje (część dysków nie raportuje jej bez administratora).")
+        # internet
+        cd["net"].set(f"↓ {r.net_down_mbps:.1f} Mb/s", f"Wysyłanie ↑ {r.net_up_mbps:.1f} Mb/s", min(1.0, r.net_down_mbps / 500), sensors.OK,
+                      "To bieżący ruch sieciowy komputera. Prawdziwy pomiar łącza zrobisz w „Test internetu”.")
+        # wentylatory
+        if s and s.fan is not None:
+            cd["fans"].set(f"{s.fan:.0f}%", f"Karta graficzna: {s.fans} wentylator(y)\nTryb: " + {"auto": "automat", "smart": "inteligentny", "manual": "ręczny"}[self.app.fan.mode],
+                           s.fan / 100, sensors.OK,
+                           "Wentylatorów procesora i obudowy Windows nie pokazuje (podpięte do płyty). Ich obroty zobaczysz w BIOS-ie.")
+        else:
+            cd["fans"].set("—", "Brak odczytu", 0, sensors.OK,
+                           "Obroty wentylatorów odczytujemy tylko dla kart NVIDIA. Wentylatory procesora i obudowy zobaczysz w BIOS-ie.")
+        if worst == sensors.HOT:
+            self.headline.configure(text="⚠ Coś jest za gorące lub przeciążone", text_color=c.danger)
+            self.headline_sub.configure(text="Sprawdź czerwone karty poniżej - przy każdej jest podpowiedź, co zrobić.")
+        elif worst == sensors.WARN:
+            self.headline.configure(text="Komputer pracuje, ale jest trochę ciepło / obciążony", text_color=c.warning)
+            self.headline_sub.configure(text="To normalne podczas grania. Gdy komputer odpoczywa, wartości powinny spaść.")
+        else:
+            self.headline.configure(text="✔ Wszystko w porządku", text_color=c.success)
+            self.headline_sub.configure(text="Temperatury i obciążenie są w normie. Odświeża się samo co 2 sekundy.")
+
     def _tick(self) -> None:
+        if self.app.current_page_id() == "fan":
+            self._poll()
+        else:
+            self.hub.slow.stop()
         if self.app.current_page_id() == "fan":
             s = self.app.gpu_sample
             if s:

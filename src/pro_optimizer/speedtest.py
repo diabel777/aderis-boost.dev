@@ -74,8 +74,9 @@ def measure_ping(n: int = 12, progress: Optional[Callable[[float], None]] = None
         if progress:
             progress((i + 1) / n)
     if not ok:
-        return {"ping": None, "jitter": 0.0, "loss": 100.0}
-    return {"ping": statistics.median(ok), "jitter": jitter(ok), "loss": round(lost / n * 100, 1)}
+        return {"ping": None, "jitter": 0.0, "loss": 100.0, "ping_samples": [], "ping_min": None, "ping_max": None}
+    return {"ping": statistics.median(ok), "jitter": jitter(ok), "loss": round(lost / n * 100, 1), "ping_samples": [round(x, 1) for x in ok],
+            "ping_min": min(ok), "ping_max": max(ok)}
 
 
 class _Counter:
@@ -88,7 +89,8 @@ class _Counter:
             self.bytes += n
 
 
-def _run_parallel(worker, threads: int, seconds: float, on_tick: Callable[[float, float], None], stop: threading.Event) -> tuple[int, float]:
+def _run_parallel(worker, threads: int, seconds: float, on_tick: Callable[[float, float], None], stop: threading.Event,
+                  series: Optional[list] = None) -> tuple[int, float]:
     ctr = _Counter()
     deadline = time.perf_counter() + seconds
     ts = [threading.Thread(target=worker, args=(ctr, deadline, stop), daemon=True) for _ in range(threads)]
@@ -100,7 +102,10 @@ def _run_parallel(worker, threads: int, seconds: float, on_tick: Callable[[float
         time.sleep(0.2)
         now = time.perf_counter()
         b = ctr.bytes
-        on_tick(mbps(b - last_b, now - last_t), min(1.0, (now - start) / seconds))
+        cur = mbps(b - last_b, now - last_t)
+        if series is not None:
+            series.append((round(now - start, 2), round(cur, 2)))
+        on_tick(cur, min(1.0, (now - start) / seconds))
         last_b, last_t = b, now
     stop_flag = time.perf_counter()
     for t in ts:
@@ -110,7 +115,7 @@ def _run_parallel(worker, threads: int, seconds: float, on_tick: Callable[[float
     return ctr.bytes, elapsed
 
 
-def measure_download(seconds: float, on_tick, stop: threading.Event, threads: int = 4) -> float:
+def measure_download(seconds: float, on_tick, stop: threading.Event, threads: int = 4, series: Optional[list] = None, total: Optional[list] = None) -> float:
     def worker(ctr, deadline, stop):
         while time.perf_counter() < deadline and not stop.is_set() and ctr.bytes < MAX_BYTES:
             try:
@@ -123,11 +128,13 @@ def measure_download(seconds: float, on_tick, stop: threading.Event, threads: in
                         ctr.add(len(chunk))
             except Exception:
                 time.sleep(0.2)
-    b, el = _run_parallel(worker, threads, seconds, on_tick, stop)
+    b, el = _run_parallel(worker, threads, seconds, on_tick, stop, series)
+    if total is not None:
+        total.append(b)
     return mbps(b, el)
 
 
-def measure_upload(seconds: float, on_tick, stop: threading.Event, threads: int = 3) -> float:
+def measure_upload(seconds: float, on_tick, stop: threading.Event, threads: int = 3, series: Optional[list] = None, total: Optional[list] = None) -> float:
     payload = bytes(2_000_000)
 
     def worker(ctr, deadline, stop):
@@ -140,15 +147,93 @@ def measure_upload(seconds: float, on_tick, stop: threading.Event, threads: int 
                 ctr.add(len(payload))
             except Exception:
                 time.sleep(0.2)
-    b, el = _run_parallel(worker, threads, seconds, on_tick, stop)
+    b, el = _run_parallel(worker, threads, seconds, on_tick, stop, series)
+    if total is not None:
+        total.append(b)
     return mbps(b, el)
 
 
+def server_info() -> dict:
+    """Skąd odpowiada serwer testu (miasto/centrum danych) i kto jest dostawcą łącza - to informacja z Cloudflare, bez adresu IP."""
+    out: dict = {}
+    try:
+        import json
+        req = urllib.request.Request(f"https://{HOST}/meta", headers={"User-Agent": UA})
+        with _opener.open(req, timeout=5) as r:
+            d = json.loads(r.read(20000).decode("utf-8", "replace"))
+        col = d.get("colo") if isinstance(d.get("colo"), dict) else {}
+        out = {"colo": col.get("iata") or d.get("colo") if not isinstance(d.get("colo"), dict) else col.get("iata"),
+               "colo_city": col.get("city"), "isp": d.get("asOrganization"), "asn": d.get("asn"),
+               "country": d.get("country"), "city": d.get("city"), "protocol": d.get("httpProtocol")}
+    except Exception:
+        try:
+            req = urllib.request.Request(f"https://{HOST}/cdn-cgi/trace", headers={"User-Agent": UA})
+            with _opener.open(req, timeout=5) as r:
+                for line in r.read(4000).decode("utf-8", "replace").splitlines():
+                    k, _, v = line.partition("=")
+                    if k in ("colo", "loc", "http"):
+                        out[{"colo": "colo", "loc": "country", "http": "protocol"}[k]] = v
+        except Exception:
+            pass
+    return {k: v for k, v in out.items() if v not in (None, "")}
+
+
+def connect_timings() -> dict:
+    """Rozbicie pierwszego połączenia: DNS, TCP, TLS (ms) - pokazuje, czy problem jest w DNS, trasie czy szyfrowaniu."""
+    import socket
+    import ssl
+    out: dict = {}
+    try:
+        t0 = time.perf_counter()
+        addr = socket.getaddrinfo(HOST, 443, type=socket.SOCK_STREAM)[0][4]
+        out["dns_ms"] = (time.perf_counter() - t0) * 1000
+        t1 = time.perf_counter()
+        sock = socket.create_connection(addr[:2], timeout=5)
+        out["tcp_ms"] = (time.perf_counter() - t1) * 1000
+        t2 = time.perf_counter()
+        ctx = ssl.create_default_context()
+        with ctx.wrap_socket(sock, server_hostname=HOST) as tls:
+            out["tls_ms"] = (time.perf_counter() - t2) * 1000
+            out["tls_version"] = tls.version()
+    except Exception:
+        pass
+    return out
+
+
+def score(res: dict) -> int:
+    """Ogólna ocena 0-100: ping, jitter, utrata, bufferbloat i prędkość (wagi dla grania i codziennego użycia)."""
+    pts = 0.0
+    ping, jit, loss = res.get("ping"), res.get("jitter") or 0, res.get("loss") or 0
+    if ping is None:
+        return 0
+    pts += max(0, 30 - max(0, ping - 15) * 0.4)                  # do 30 pkt za ping
+    pts += max(0, 15 - jit * 0.75)                               # do 15 za jitter
+    pts += max(0, 15 - loss * 5)                                 # do 15 za brak strat
+    lp = res.get("loaded_ping")
+    pts += 15 if lp is None else max(0, 15 - max(0, lp - ping) * 0.1)
+    pts += min(15, (res.get("down") or 0) / 100 * 15)            # do 15 za pobieranie (100 Mb/s = max)
+    pts += min(10, (res.get("up") or 0) / 20 * 10)               # do 10 za wysyłanie (20 Mb/s = max)
+    return int(round(max(0, min(100, pts))))
+
+
+def score_label(sc: int) -> tuple[str, str]:
+    if sc >= 85:
+        return "Doskonałe", "success"
+    if sc >= 65:
+        return "Dobre", "success"
+    if sc >= 40:
+        return "Przeciętne", "warning"
+    return "Słabe", "danger"
+
+
 def run(on_phase: Callable[[str, float, Optional[float]], None], stop: Optional[threading.Event] = None) -> dict:
-    """Pełny test. on_phase(nazwa, postęp 0-1, bieżąca prędkość Mb/s lub None)."""
+    """Pełny test. on_phase(nazwa, postęp 0-1, bieżąca prędkość Mb/s lub None). Zwraca też serie do wykresów i szczegóły serwera."""
     stop = stop or threading.Event()
+    started = time.perf_counter()
     res: dict = {"time": int(time.time())}
     on_phase("ping", 0.0, None)
+    res["timings"] = connect_timings()
+    res["server"] = server_info()
     res.update(measure_ping(12, lambda p: on_phase("ping", p, None)))
     if res["ping"] is None:
         res.update({"down": 0.0, "up": 0.0, "error": "Brak połączenia z serwerem testu."})
@@ -167,18 +252,34 @@ def run(on_phase: Callable[[str, float, Optional[float]], None], stop: Optional[
                 loaded.append(v)
             time.sleep(0.4)
     threading.Thread(target=loaded_pinger, daemon=True).start()
-    res["down"] = measure_download(8, lambda s, p: on_phase("down", p, s), stop)
+    dseries: list = []
+    dtotal: list = []
+    res["down"] = measure_download(8, lambda s, p: on_phase("down", p, s), stop, series=dseries, total=dtotal)
     pinger_stop.set()
     res["loaded_ping"] = statistics.median(loaded) if loaded else None
+    res["loaded_samples"] = [round(x, 1) for x in loaded]
+    res["down_series"] = dseries
+    res["down_peak"] = max((v for _t, v in dseries), default=res["down"])
     if stop.is_set():
         return res
     on_phase("up", 0.0, 0.0)
-    res["up"] = measure_upload(6, lambda s, p: on_phase("up", p, s), stop)
+    useries: list = []
+    utotal: list = []
+    res["up"] = measure_upload(6, lambda s, p: on_phase("up", p, s), stop, series=useries, total=utotal)
+    res["up_series"] = useries
+    res["up_peak"] = max((v for _t, v in useries), default=res["up"])
+    res["data_mb"] = round((sum(dtotal) + sum(utotal)) / 1e6, 1)
+    res["duration"] = round(time.perf_counter() - started, 1)
+    res["grade_score"] = score(res)
     on_phase("done", 1.0, None)
     return res
 
 
 # ----------------------------------------------------------------------------- kontekst, porady, raport
+def _private(ip: str) -> bool:
+    return ip.startswith(("10.", "192.168.", "127.", "169.254.")) or (ip.startswith("172.") and ip.split(".")[1:2] and 16 <= int(ip.split(".")[1]) <= 31)
+
+
 def connection_info() -> dict:
     """Co wiemy o łączu komputera: typ (kabel/Wi-Fi), szybkość karty, sygnał Wi-Fi, obciążenie. Tylko odczyt, bez wysyłania."""
     info: dict = {"type": "nieznane", "adapter": "", "link_mbps": None, "wifi_signal": None, "wifi_band": "",
@@ -206,6 +307,21 @@ def connection_info() -> dict:
                 if num:
                     mult = 1000 if "Gb" in ls else (0.001 if "Kb" in ls else 1)
                     info["link_mbps"] = float(num) * mult
+            ok, data = ps.run_json("Get-NetIPConfiguration | Where-Object {$_.NetAdapter.Status -eq 'Up' -and $_.IPv4DefaultGateway} | "
+                                   "Select-Object -First 1 | ForEach-Object { [pscustomobject]@{gw=$_.IPv4DefaultGateway.NextHop; "
+                                   "dns=@($_.DNSServer.ServerAddresses | Where-Object {$_ -notmatch ':'})} } | ConvertTo-Json", 20)
+            if ok and data and isinstance(data[0], dict):
+                gw = str(data[0].get("gw") or "")
+                dns = data[0].get("dns") or []
+                dns = [dns] if isinstance(dns, str) else list(dns)
+                info["dns"] = [d if not _private(d) else "router (adres lokalny)" for d in dns][:3]
+                if gw and all(ch.isdigit() or ch == "." for ch in gw):
+                    rc, out = ps.run(f"ping -n 4 {gw}", 15)
+                    import re
+                    m = re.findall(r"(?:=|<)\s*(\d+)\s*(?:ms|ms)", out)
+                    vals = [float(x) for x in m]
+                    if vals:
+                        info["gateway_ms"] = sum(vals) / len(vals)
             if info["type"] == "Wi-Fi":
                 rc, out = ps.run("netsh wlan show interfaces", 10)
                 for line in out.splitlines():
@@ -263,40 +379,6 @@ def advice(res: dict, info: dict, context: Optional[dict] = None) -> list[dict]:
 
 
 def report_text(res: dict, info: dict, context: Optional[dict] = None, app_version: str = "") -> str:
-    """Raport do wysłania dostawcy internetu: wszystkie parametry naraz, żeby nie trzeba było dopytywać o kabel i sprzęt."""
-    context = context or {}
-    f = lambda v, u="": "brak" if v is None else f"{v:.1f}{u}"
-    g = grade(res)
-    lines = [
-        "RAPORT Z TESTU INTERNETU (Aderis Boost" + (f" {app_version}" if app_version else "") + ")",
-        "Data: " + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(res.get("time") or time.time())),
-        "Serwer testu: speed.cloudflare.com (HTTPS)",
-        "",
-        "WYNIKI",
-        f"  Pobieranie:                {f(res.get('down'), ' Mb/s')}",
-        f"  Wysyłanie:                 {f(res.get('up'), ' Mb/s')}",
-        f"  Ping (mediana):            {f(res.get('ping'), ' ms')}",
-        f"  Jitter:                    {f(res.get('jitter'), ' ms')}",
-        f"  Utrata pakietów:           {f(res.get('loss'), ' %')}",
-        f"  Ping pod obciążeniem:      {f(res.get('loaded_ping'), ' ms')}",
-        f"  Opóźnienie pod obciążeniem: {g.get('Opóźnienie pod obciążeniem', '-')}",
-        "",
-        "SPRZĘT I POŁĄCZENIE",
-        f"  Typ połączenia (wykryty):  {info.get('type')}",
-        f"  Typ połączenia (podany):   {context.get('conn') or 'nie podano'}",
-        f"  Karta sieciowa:            {info.get('adapter') or 'brak danych'}",
-        f"  Szybkość karty:            {f(info.get('link_mbps'), ' Mb/s') if info.get('link_mbps') else 'brak danych'}",
-    ]
-    if info.get("type") == "Wi-Fi":
-        lines.append(f"  Sygnał Wi-Fi:              {info.get('wifi_signal') if info.get('wifi_signal') is not None else 'brak'} %  ({info.get('wifi_band') or '-'})")
-    lines += [
-        f"  System:                    {info.get('os') or '-'}",
-        f"  Obciążenie CPU / RAM:      {f(info.get('cpu'), ' %')} / {f(info.get('ram'), ' %')}",
-        f"  Inne urządzenia w sieci:   {context.get('others') or 'nie podano'}",
-        f"  Router/modem przeżył restart: {context.get('restarted') or 'nie podano'}",
-        "",
-        "OCENA: " + "; ".join(f"{k}: {v}" for k, v in g.items()),
-        "",
-        "Raport nie zawiera nazwy komputera, kont ani adresu IP.",
-    ]
-    return "\n".join(lines)
+    from . import speedreport
+    return speedreport.text(res, info, context, app_version)
+

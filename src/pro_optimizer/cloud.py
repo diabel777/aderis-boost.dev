@@ -209,17 +209,37 @@ def delete_item(item_id: int) -> None:
     _authed("DELETE", f"/api/app/items/{int(item_id)}")
 
 
-# --------------------------------------------------------------------------- testy internetu
+# --------------------------------------------------------------------------- testy internetu i raporty
 def sync_speedtest(res: dict) -> int:
-    keep = {k: res.get(k) for k in ("time", "down", "up", "ping", "jitter", "loss", "loaded_ping")}
+    keep = {k: res.get(k) for k in ("time", "down", "up", "ping", "jitter", "loss", "loaded_ping", "down_peak", "up_peak", "grade_score")}
     info = res.get("_info") or {}
     keep["connection"] = info.get("type")
     keep["adapter"] = info.get("adapter")
     keep["link_mbps"] = info.get("link_mbps")
     keep["wifi_signal"] = info.get("wifi_signal")
+    keep["server"] = res.get("server")
     name = time.strftime("Test %d.%m.%Y %H:%M", time.localtime(res.get("time") or time.time()))
-    meta = {"down": res.get("down"), "up": res.get("up"), "ping": res.get("ping")}
+    meta = {"time": res.get("time"), "down": res.get("down"), "up": res.get("up"), "ping": res.get("ping")}
     return put_item("speedtest", name, json.dumps(keep, ensure_ascii=False), meta)
+
+
+def sync_report(ts: float, txt: str, html: str, meta: Optional[dict] = None) -> int:
+    name = time.strftime("Raport %d.%m.%Y %H:%M", time.localtime(ts))
+    m = dict(meta or {})
+    m["time"] = int(ts)
+    return put_item("report", name, json.dumps({"txt": txt, "html": html}, ensure_ascii=False), m)
+
+
+def get_report(item_id: int) -> dict:
+    """Raport z chmury: {'txt':..., 'html':...}."""
+    raw = get_item(item_id).get("data", "")
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        raise CloudError("Raport w chmurze jest uszkodzony.")
+    if not isinstance(d, dict):
+        raise CloudError("Raport w chmurze jest uszkodzony.")
+    return {"txt": str(d.get("txt", "")), "html": str(d.get("html", ""))}
 
 
 # --------------------------------------------------------------------------- kopie zapasowe (folder -> zip -> base64)
@@ -263,9 +283,46 @@ def sync_snapshot(s) -> int:
 
 
 # --------------------------------------------------------------------------- asystent AI
+def _usage(d) -> dict:
+    d = d if isinstance(d, dict) else {}
+    def num(v, dflt=0):
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            return dflt
+    return {"used": num(d.get("used")), "limit": num(d.get("limit"), 15000), "resets_at": d.get("resets_at") if isinstance(d.get("resets_at"), (int, float)) else None}
+
+
+def ai_usage() -> dict:
+    """Ile tokenów zużyto w bieżącej dobie: {'used','limit','resets_at'(ms lub None)}."""
+    return _usage(_authed("GET", "/api/app/ai/usage").get("usage"))
+
+
 def ask_ai(messages: list[dict], context: dict) -> dict:
-    msgs = [{"role": m["role"], "content": str(m["content"])[:4000]} for m in messages[-12:]
+    msgs = [{"role": m["role"], "content": str(m["content"])[:4000]} for m in messages[-8:]
             if m.get("role") in ("user", "assistant") and m.get("content")]
     out = _authed("POST", "/api/app/ai", {"messages": msgs, "context": context}, timeout=60)
     acts = [a for a in out.get("actions", []) if isinstance(a, dict) and isinstance(a.get("id"), str)]
-    return {"reply": str(out.get("reply", "")), "actions": acts[:4]}
+    return {"reply": str(out.get("reply", "")), "actions": acts[:4], "usage": _usage(out.get("usage"))}
+
+
+def save_chat(messages: list[dict]) -> int:
+    clean = [{"role": m["role"], "content": str(m["content"])[:4000]} for m in messages[-60:]
+             if m.get("role") in ("user", "assistant") and m.get("content")]
+    return put_item("chat", "Rozmowa z asystentem", json.dumps({"messages": clean}, ensure_ascii=False), {"n": len(clean)})
+
+
+def load_chat() -> list[dict]:
+    items = list_items("chat")
+    if not items:
+        return []
+    try:
+        d = json.loads(get_item(int(items[0]["id"])).get("data", "{}"))
+    except ValueError:
+        return []
+    return [m for m in d.get("messages", []) if isinstance(m, dict) and m.get("role") in ("user", "assistant") and isinstance(m.get("content"), str)]
+
+
+def delete_kind(kind: str) -> None:
+    for it in list_items(kind):
+        delete_item(int(it["id"]))
