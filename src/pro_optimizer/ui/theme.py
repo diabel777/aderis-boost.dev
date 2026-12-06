@@ -8,21 +8,21 @@ import customtkinter as ctk
 from .. import config
 
 _FALLBACK = {
-    "colors": {"bg": "#0A0D14", "sidebar": "#0E121B", "card": "#131926", "card_hover": "#182032", "border": "#1E2738",
-               "text": "#E6EAF2", "muted": "#8B96AB", "accent": "#7C5CFF", "accent_hover": "#9277FF",
-               "accent2": "#22D3EE", "success": "#34D399", "warning": "#FBBF24", "danger": "#F43F5E",
-               "danger_hover": "#FB7185"},
-    "fonts": {"family": "Segoe UI", "title": 24, "heading": 15, "body": 13, "small": 11},
-    "radius": {"card": 14, "button": 10},
+    "colors": {"bg": "#000000", "sidebar": "#0B0B0D", "card": "#1C1C1E", "card_hover": "#2C2C2E", "border": "#2C2C2E",
+               "text": "#F5F5F7", "muted": "#8E8E93", "accent": "#0A84FF", "accent_hover": "#409CFF",
+               "accent2": "#64D2FF", "success": "#30D158", "warning": "#FF9F0A", "danger": "#FF453A",
+               "danger_hover": "#FF6961"},
+    "fonts": {"family": "Segoe UI Variable Display", "big": 32, "title": 26, "heading": 16, "body": 13, "small": 11},
+    "radius": {"card": 20, "button": 12},
     "window": {"width": 1140, "height": 780, "min_width": 980, "min_height": 680},
-    "animations": True,
+    "animations": False,
 }
 
 c = SimpleNamespace()      # kolory      -> theme.c.accent
 f = SimpleNamespace()      # fonty (rozmiary)
 r = SimpleNamespace()      # zaokrąglenia
 win = SimpleNamespace()    # okno
-flags = SimpleNamespace(animations=True)
+flags = SimpleNamespace(animations=False)
 _font_cache: dict = {}
 
 
@@ -32,7 +32,7 @@ def load() -> None:
     f.__dict__.update(data["fonts"])
     r.__dict__.update(data["radius"])
     win.__dict__.update(data["window"])
-    flags.animations = bool(data.get("animations", True))
+    flags.animations = bool(data.get("animations", False))
     _font_cache.clear()
     ctk.set_appearance_mode("dark")
 

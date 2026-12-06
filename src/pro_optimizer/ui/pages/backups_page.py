@@ -140,7 +140,7 @@ class BackupsPage(Page):
                     ).grid(row=0, column=0, sticky="w", padx=8, pady=12)
             return
         for i, r in enumerate(rows):
-            row = ctk.CTkFrame(self.snap_list, corner_radius=12, fg_color=c.card, border_width=1, border_color=c.border)
+            row = ctk.CTkFrame(self.snap_list, corner_radius=14, fg_color=c.card, border_width=0)
             row.grid(row=i, column=0, sticky="ew", pady=3)
             row.grid_columnconfigure(0, weight=1)
             when = time.strftime("%d.%m.%Y  %H:%M", time.localtime(r["created"]))
@@ -263,7 +263,7 @@ class BackupsPage(Page):
         self.empty.grid_forget()
         kinds = {"player": "Roblox Player", "studio": "Roblox Studio", "registry": "Rejestr"}
         for i, b in enumerate(self.items.values()):
-            row = ctk.CTkFrame(self.list, corner_radius=12, fg_color=c.card, border_width=1, border_color=c.border)
+            row = ctk.CTkFrame(self.list, corner_radius=14, fg_color=c.card, border_width=0)
             row.grid(row=i, column=0, sticky="ew", pady=3)
             row.grid_columnconfigure(1, weight=1)
             ctk.CTkRadioButton(row, text="", variable=self.sel, value=b.name, width=24, fg_color=c.accent,

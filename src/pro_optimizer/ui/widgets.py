@@ -60,8 +60,7 @@ class Bg:
 # --------------------------------------------------------------------------- podstawowe elementy
 def card(master, **kw) -> ctk.CTkFrame:
     kw.setdefault("fg_color", c.card)
-    kw.setdefault("border_color", c.border)
-    return ctk.CTkFrame(master, corner_radius=r.card, border_width=1, **kw)
+    return ctk.CTkFrame(master, corner_radius=r.card, border_width=0, **kw)
 
 
 def label(master, text: str = "", kind: str = "body", color: Optional[str] = None, weight: str = "normal", **kw):
@@ -74,8 +73,8 @@ _STYLES = {
     "primary": lambda: dict(fg_color=c.accent, hover_color=c.accent_hover, text_color="#FFFFFF"),
     "success": lambda: dict(fg_color=theme.blend(c.success, "#000000", 0.35), hover_color=theme.blend(c.success, "#000000", 0.15), text_color="#FFFFFF"),
     "danger": lambda: dict(fg_color=theme.blend(c.danger, "#000000", 0.25), hover_color=c.danger, text_color="#FFFFFF"),
-    "ghost": lambda: dict(fg_color=theme.blend(c.card, "#FFFFFF", 0.06), hover_color=theme.blend(c.card, "#FFFFFF", 0.13),
-                          text_color=c.text, border_width=1, border_color=c.border),
+    "ghost": lambda: dict(fg_color=theme.blend(c.card, "#FFFFFF", 0.10), hover_color=theme.blend(c.card, "#FFFFFF", 0.18),
+                          text_color=c.text),
 }
 
 
@@ -129,7 +128,7 @@ class StatTile(ctk.CTkFrame):
     """Kafelek: tytuł, duża wartość, podpis i opcjonalny pasek."""
 
     def __init__(self, master, title: str, with_bar: bool = True, bar_color: Optional[str] = None):
-        super().__init__(master, corner_radius=r.card, border_width=1, border_color=c.border, fg_color=c.card)
+        super().__init__(master, corner_radius=r.card, border_width=0, fg_color=c.card)
         self.t = label(self, title.upper(), "small", c.muted, "bold")
         self.t.pack(fill="x", padx=18, pady=(16, 0))
         self.v = label(self, "—", "title", c.text, "bold")

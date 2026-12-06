@@ -8,11 +8,10 @@ import threading
 import time
 import tkinter as tk
 import tkinter.filedialog as fd
-import webbrowser
 
 import customtkinter as ctk
 
-from ... import cloud, downloadlog, paths, speedreport, storage
+from ... import openfile, cloud, downloadlog, paths, speedreport, storage
 from ... import speedtest as st
 from .. import theme, widgets as w
 from ..app import Page
@@ -143,7 +142,7 @@ def _quality(key: str, v) -> tuple[str, str]:
     return "Słabo", c.danger
 
 
-TILE_HELP = {"down": "szybkość ściągania", "up": "szybkość wysyłania", "ping": "czas odpowiedzi (mniej = lepiej)",
+TILE_HELP = {"down": "ile ściągasz: filmy, gry, pliki", "up": "ile wysyłasz: stream, zdjęcia", "ping": "reakcja łącza - mniej = lepiej",
              "jitter": "skoki pingu (mniej = lepiej)", "loss": "gubione dane (ma być 0)", "loaded_ping": "ping gdy łącze jest zajęte"}
 
 
@@ -172,7 +171,7 @@ class SpeedPage(Page):
         steps = ctk.CTkFrame(inner, fg_color="transparent")
         steps.grid(row=0, column=1, sticky="ew")
         self.steps = {}
-        for i, (key, txt) in enumerate((("ping", "1  Ping"), ("down", "2  Pobieranie"), ("up", "3  Wysyłanie"))):
+        for i, (key, txt) in enumerate((("ping", "1  Reakcja"), ("down", "2  Pobieranie"), ("up", "3  Wysyłanie"))):
             lb = w.label(steps, txt, "body", c.muted, "bold")
             lb.pack(side="left", padx=(0, 18))
             self.steps[key] = lb
@@ -190,8 +189,10 @@ class SpeedPage(Page):
         w.storage_bar(row, app, "Raport zapisze się:").pack(side="left", padx=18)
 
         # ------------------------------------------------ pytania (opcjonalne)
+        self.opt_btn = w.button(body, "Opcjonalnie: opisz swoje łącze ▾", lambda: self._toggle_opt(), "ghost", height=30, width=260)
+        self.opt_btn.pack(anchor="w", pady=(10, 0))
         cx = w.card(body)
-        cx.pack(fill="x", pady=(12, 0))
+        self.cx = cx
         w.label(cx, "Powiedz coś o swoim łączu (nieobowiązkowe)", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(14, 2))
         crow = ctk.CTkFrame(cx, fg_color="transparent")
         crow.pack(fill="x", padx=22, pady=(6, 14))
@@ -220,31 +221,38 @@ class SpeedPage(Page):
         rt.pack(side="left", padx=18, fill="x", expand=True)
         self.verdict = w.label(rt, "Brak wyniku", "title", c.text, "bold")
         self.verdict.pack(anchor="w")
-        self.verdict_sub = w.label(rt, "Zrób test, a tu pojawi się ocena łącza w skali 0-100.", "small", c.muted, wraplength=560)
+        self.verdict_sub = w.label(rt, "Naciśnij Start - powiem Ci po ludzku, czy internet jest dobry.", "small", c.muted, wraplength=560)
         self.verdict_sub.pack(anchor="w")
         self.server_lbl = w.label(rt, "", "small", c.muted, wraplength=560)
         self.server_lbl.pack(anchor="w", pady=(6, 0))
 
         grid = ctk.CTkFrame(self.result, fg_color="transparent")
         grid.pack(fill="x", pady=(10, 0))
+        self.tog = w.button(self.result, "Pokaż szczegóły i wykresy ▾", self._toggle_more, "ghost", height=34, width=260)
+        self.tog.pack(anchor="w", pady=(0, 4))
+        self.more = ctk.CTkFrame(self.result, fg_color="transparent")
+        self.more_open = False
+        grid2 = ctk.CTkFrame(self.more, fg_color="transparent")
+        grid2.pack(fill="x")
         self.tiles, self.tile_q = {}, {}
         names = [("down", "Pobieranie"), ("up", "Wysyłanie"), ("ping", "Ping"), ("jitter", "Jitter"), ("loss", "Utrata pakietów"),
                  ("loaded_ping", "Ping pod obciążeniem")]
         for i, (key, name) in enumerate(names):
-            grid.grid_columnconfigure(i % 3, weight=1, uniform="t")
-            card = w.card(grid)
-            card.grid(row=i // 3, column=i % 3, sticky="ew", padx=(0 if i % 3 == 0 else 8, 0), pady=(0, 8))
+            par = grid if i < 3 else grid2
+            par.grid_columnconfigure(i % 3, weight=1, uniform="t")
+            card = w.card(par)
+            card.grid(row=0, column=i % 3, sticky="ew", padx=(0 if i % 3 == 0 else 8, 0), pady=(0, 8))
             h = ctk.CTkFrame(card, fg_color="transparent", height=1)
             h.pack(fill="x", padx=16, pady=(12, 0))
             w.label(h, name.upper(), "small", c.muted, "bold").pack(side="left")
             q = w.label(h, "", "small", c.muted, "bold")
             q.pack(side="right")
-            v = w.label(card, "-", "title", c.text, "bold")
+            v = w.label(card, "-", "big", c.text, "bold")
             v.pack(anchor="w", padx=16)
             w.label(card, TILE_HELP[key], "small", c.muted).pack(anchor="w", padx=16, pady=(0, 12))
             self.tiles[key], self.tile_q[key] = v, q
 
-        ch = w.card(self.result)
+        ch = w.card(self.more)
         ch.pack(fill="x", pady=(2, 0))
         w.label(ch, "Wykresy z pomiaru", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(16, 4))
         self.charts = {}
@@ -256,14 +264,14 @@ class SpeedPage(Page):
             self.charts[key] = cv
         ctk.CTkFrame(ch, fg_color="transparent", height=14).pack()
 
-        gc = w.card(self.result)
+        gc = w.card(self.more)
         gc.pack(fill="x", pady=(12, 0))
         w.label(gc, "Co to znaczy dla Ciebie", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(16, 6))
         self.grade_box = ctk.CTkFrame(gc, fg_color="transparent")
         self.grade_box.pack(fill="x", padx=22, pady=(0, 14))
         w.label(self.grade_box, "Wyniki pojawią się po teście.", "small", c.muted).pack(anchor="w")
 
-        dc = w.card(self.result)
+        dc = w.card(self.more)
         dc.pack(fill="x", pady=(12, 0))
         w.label(dc, "Szczegóły połączenia", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(16, 6))
         self.detail_box = ctk.CTkFrame(dc, fg_color="transparent")
@@ -292,6 +300,21 @@ class SpeedPage(Page):
         self.hist = ctk.CTkFrame(hc, fg_color="transparent")
         self.hist.pack(fill="x", padx=22, pady=(8, 16))
         self.hist_rows: list[dict] = []
+
+    def _toggle_opt(self) -> None:
+        if self.cx.winfo_ismapped():
+            self.cx.pack_forget()
+        else:
+            self.cx.pack(fill="x", pady=(6, 0), after=self.opt_btn)
+
+    def _toggle_more(self) -> None:
+        self.more_open = not self.more_open
+        if self.more_open:
+            self.more.pack(fill="x", after=self.tog)
+            self.tog.configure(text="Ukryj szczegóły ▴")
+        else:
+            self.more.pack_forget()
+            self.tog.configure(text="Pokaż szczegóły i wykresy ▾")
 
     # --------------------------------------------------------------- test
     def start(self) -> None:
@@ -493,9 +516,36 @@ class SpeedPage(Page):
             except (OSError, ValueError):
                 continue
         self._draw_history(local, None)
-        self.app.bg.run(lambda: storage.index.get("report", force=True), lambda items: self._draw_history(local, items), lambda _e: None)
+        want_cloud = storage.plan(self.app.settings)[1]
 
-    def _draw_history(self, local: list[dict], cloud_items) -> None:
+        def fetch():
+            items = storage.index.get("report", force=True)
+            err = None
+            if want_cloud:                      # dosyłamy automatycznie raporty, które leżą tylko na dysku
+                have = [(it.get("meta") or {}).get("time") for it in items]
+                for l in local[:10]:
+                    if any(isinstance(t, (int, float)) and abs(t - l["time"]) < 3 for t in have):
+                        continue
+                    try:
+                        html = l["file"].read_text(encoding="utf-8")
+                        txtf = l["file"].with_suffix(".txt")
+                        txt = txtf.read_text(encoding="utf-8") if txtf.exists() else ""
+                        cloud.sync_report(l["time"], txt, html, {k: l["meta"].get(k) for k in ("down", "up", "ping", "jitter", "loss", "grade_score")})
+                        storage.index.invalidate("report")
+                    except cloud.CloudError as e:
+                        err = str(e)
+                        break
+                    except OSError:
+                        continue
+                items = storage.index.get("report", force=True)
+            return items, err
+
+        def done(res):
+            items, err = res
+            self._draw_history(local, items, err)
+        self.app.bg.run(fetch, done, lambda _e: None)
+
+    def _draw_history(self, local: list[dict], cloud_items, err: str | None = None) -> None:
         rows = []
         used = set()
         for l in local:
@@ -518,6 +568,10 @@ class SpeedPage(Page):
         if not rows:
             w.label(self.hist, "Brak zapisanych testów. Pierwszy zapisze się sam po teście.", "small", c.muted).pack(anchor="w")
             return
+        if err:
+            w.label(self.hist, f"Chmura nie przyjęła raportu: {err}", "small", c.warning, wraplength=760).pack(anchor="w", pady=(0, 4))
+        elif storage.plan(self.app.settings)[1] is False and storage.mode(self.app.settings) != "disk":
+            w.label(self.hist, "Nie jesteś zalogowany - raporty są tylko na dysku. Zaloguj się: Ustawienia → Konto Aderis.", "small", c.warning).pack(anchor="w", pady=(0, 4))
         mx = max((r["meta"].get("down") or 0) for r in rows) or 1
         for r in rows[:12]:
             line = ctk.CTkFrame(self.hist, fg_color="transparent")
@@ -551,8 +605,13 @@ class SpeedPage(Page):
         self.app.toast.show("Pobieram raport z chmury…", "info")
         self.app.bg.run(work, done, lambda e: self.app.toast.show(str(e), "err", 6000))
 
+    def _open(self, p) -> None:
+        ok, msg = openfile.open_path(p)
+        if not ok or msg:
+            self.app.toast.show(msg, "err" if not ok else "warn", 6000)
+
     def open_row(self, r: dict) -> None:
-        self._html_for(r, lambda p: webbrowser.open(p.as_uri()))
+        self._html_for(r, self._open)
 
     def delete_row(self, r: dict) -> None:
         where = storage.where_label(bool(r["local"]), bool(r["cloud"]))
@@ -578,7 +637,7 @@ class SpeedPage(Page):
         d.mkdir(parents=True, exist_ok=True)
         p = d / "ostatni-raport.html"
         p.write_text(html, encoding="utf-8")
-        webbrowser.open(p.as_uri())
+        self._open(p)
 
     def save_as(self) -> None:
         txt, html = self._report()

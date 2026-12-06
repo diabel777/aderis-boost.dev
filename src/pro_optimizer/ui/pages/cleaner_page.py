@@ -53,7 +53,7 @@ class CleanerPage(Page):
             w.label(self.list, g.upper(), "small", c.accent2, "bold").grid(row=r, column=0, sticky="w", padx=6, pady=(14, 4))
             r += 1
             for e in entries:
-                row = ctk.CTkFrame(self.list, corner_radius=12, fg_color=c.card, border_width=1, border_color=c.border)
+                row = ctk.CTkFrame(self.list, corner_radius=14, fg_color=c.card, border_width=0)
                 row.grid(row=r, column=0, sticky="ew", pady=3)
                 row.grid_columnconfigure(1, weight=1)
                 var = tk.BooleanVar(value=bool(e.get("default")))

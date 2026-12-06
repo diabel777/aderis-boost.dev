@@ -49,9 +49,34 @@ class DashboardPage(Page):
         for i, t in enumerate((self.t_ram, self.t_cpu, self.t_disk, self.t_cache)):
             t.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0 if i == 3 else 8))
 
+        # --- szybkie akcje (jedno kliknięcie = jedna rzecz)
+        qa = w.card(self)
+        qa.grid(row=2, column=0, sticky="ew", pady=(14, 0))
+        w.label(qa, "Szybkie akcje", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(16, 8))
+        grid = ctk.CTkFrame(qa, fg_color="transparent")
+        grid.pack(fill="x", padx=18, pady=(0, 16))
+        self.act_btns = {}
+        acts = [("🧠  Zwolnij RAM", "ram", "Oddaje pamięć, której nic nie używa"),
+                ("🌐  Wyczyść DNS", "dns", "Naprawia „dziwne” wczytywanie stron"),
+                ("🧹  Wyczyść cache", "clean", "Usuwa śmieci aplikacji"),
+                ("⚙️  Napraw ustawienia", "tweaks", "Włącza bezpieczne ustawienia pod gry"),
+                ("🎮  Doping gry", "game_boost", "Więcej mocy dla uruchomionej gry"),
+                ("🛡  Szybki skan", "scan", "Szybkie sprawdzenie antywirusem")]
+        for i, (txt, key, tip) in enumerate(acts):
+            grid.grid_columnconfigure(i % 3, weight=1, uniform="qa")
+            cell = ctk.CTkFrame(grid, fg_color="transparent")
+            cell.grid(row=i // 3, column=i % 3, sticky="ew", padx=4, pady=4)
+            b = w.button(cell, txt, lambda k=key: self.run_action(k), "ghost", height=40)
+            b.pack(fill="x")
+            w.label(cell, tip, "small", c.muted).pack(anchor="w", padx=6, pady=(2, 0))
+            self.act_btns[key] = b
+        for i, (txt, pid) in enumerate((("📶  Test internetu", "speed"), ("🌡  Temperatury i wentylatory", "fan"), ("🧰  Wszystkie opcje Windows", "system"))):
+            b = w.button(grid, txt, lambda p=pid: app.show_page(p), "ghost", height=40)
+            b.grid(row=2, column=i, sticky="ew", padx=4, pady=(8, 4))
+
         bottom = ctk.CTkFrame(self, fg_color="transparent")
-        bottom.grid(row=2, column=0, sticky="nsew", pady=(16, 0))
-        self.grid_rowconfigure(2, weight=1)
+        bottom.grid(row=3, column=0, sticky="nsew", pady=(14, 0))
+        self.grid_rowconfigure(3, weight=1)
         bottom.grid_columnconfigure(0, weight=3, uniform="b")
         bottom.grid_columnconfigure(1, weight=2, uniform="b")
         bottom.grid_rowconfigure(0, weight=1)
@@ -84,7 +109,15 @@ class DashboardPage(Page):
         self.detect.pack(fill="both", expand=True, padx=22, pady=(0, 16))
 
         self._scanned = False
+        self._ticking = False
         self.after(300, self._tick)
+
+    def run_action(self, key: str) -> None:
+        b = self.act_btns.get(key)
+        if b:
+            b.configure(state="disabled")
+            self.after(2500, lambda: b.configure(state="normal"))
+        self.app.run_auto_task(key, manual=True)
 
     # ------------------------------------------------------------------ odświeżanie
     def on_show(self) -> None:
@@ -95,23 +128,35 @@ class DashboardPage(Page):
             self._scan_cache()
 
     def _tick(self) -> None:
-        if self.app.current_page_id() == "dashboard":
-            mem = winsys.memory_status()
+        if self.app.current_page_id() != "dashboard" or self._ticking:
+            self.after(2500, self._tick)
+            return
+        self._ticking = True
+
+        def work():
+            return winsys.memory_status(), self.cpu.sample(), winsys.disk_free()
+
+        def done(res):
+            self._ticking = False
+            mem, cpu, disk = res
             if mem:
                 total, avail = mem
                 used = total - avail
                 self.t_ram.set(f"{used / total * 100:.0f}%", f"{fmt_bytes(used)} z {fmt_bytes(total)}", used / total,
                                c.danger if used / total > 0.9 else (c.warning if used / total > 0.75 else c.accent))
-            cpu = self.cpu.sample()
             if cpu is not None:
                 self.t_cpu.set(f"{cpu:.0f}%", "Obciążenie całkowite", cpu / 100,
                                c.danger if cpu > 90 else (c.warning if cpu > 70 else c.accent2))
-            disk = winsys.disk_free()
             if disk:
                 total, free = disk
                 self.t_disk.set(fmt_bytes(free), f"wolne z {fmt_bytes(total)}", (total - free) / total,
                                 c.danger if free / total < 0.1 else c.success)
-        self.after(1500, self._tick)
+            self.after(2500, self._tick)
+
+        def fail(_e):
+            self._ticking = False
+            self.after(5000, self._tick)
+        self.app.bg.run(work, done, fail)
 
     def _scan_cache(self) -> None:
         entries = [e for e in self.app.catalog if e.get("default")]

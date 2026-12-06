@@ -18,7 +18,7 @@ class SensorCard(ctk.CTkFrame):
     """Karta jednego podzespołu: nazwa, duża liczba, kolorowy status, szczegóły i zdanie po ludzku."""
 
     def __init__(self, master, title: str):
-        super().__init__(master, corner_radius=14, border_width=1, border_color=c.border, fg_color=c.card)
+        super().__init__(master, corner_radius=14, border_width=0, fg_color=c.card)
         head = ctk.CTkFrame(self, fg_color="transparent", height=1)
         head.pack(fill="x", padx=16, pady=(14, 0))
         w.label(head, title.upper(), "small", c.muted, "bold").pack(side="left")
@@ -79,6 +79,8 @@ class FanPage(Page):
             card = SensorCard(grid, name)
             card.grid(row=i // 3, column=i % 3, sticky="nsew", padx=6, pady=6)
             self.cards[key] = card
+            if key == "ram":
+                w.button(card, "🧠  Zwolnij RAM", lambda: self.app.run_auto_task("ram", manual=True), "primary", height=30).pack(fill="x", padx=14, pady=(0, 12))
         self.hub = sensors.Hub()
         self._reading = None
         self._reading_busy = False
