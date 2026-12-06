@@ -160,7 +160,7 @@ class App(ctk.CTk):
         side = ctk.CTkFrame(self, width=244, corner_radius=0, fg_color=c.sidebar)
         side.grid(row=0, column=0, sticky="nsw")
         side.grid_propagate(False)
-        ctk.CTkFrame(self, width=1, corner_radius=0, fg_color=c.border).grid(row=0, column=0, sticky="nse")
+        ctk.CTkFrame(self, width=1, corner_radius=0, fg_color=c.edge).grid(row=0, column=0, sticky="nse")
 
         logo = ctk.CTkFrame(side, fg_color="transparent")
         logo.pack(fill="x", padx=20, pady=(20, 14))
@@ -183,14 +183,14 @@ class App(ctk.CTk):
         w.label(side, "MENU", "small", c.muted, "bold").pack(fill="x", padx=24, pady=(0, 4))
         navwrap = ctk.CTkFrame(side, fg_color="transparent")
         navwrap.pack(fill="x")
-        self.nav_indicator = ctk.CTkFrame(navwrap, width=4, height=22, corner_radius=2, fg_color=c.accent)
+        self.nav_indicator = ctk.CTkFrame(navwrap, width=1, height=1, corner_radius=0, fg_color=c.sidebar)   # (wskaźnik niewidoczny - zaznaczenie to kapsuła)
         self._nav_anim = anim.Animator()
         self._nav_col: dict[str, str] = {}
         for pid, title, _cls in self.page_defs:
-            b = ctk.CTkButton(navwrap, text=title, anchor="w", height=34, corner_radius=9, font=font("body", "bold"),
+            b = ctk.CTkButton(navwrap, text=title, anchor="w", height=36, corner_radius=18, font=font("body", "bold"),
                               fg_color=c.sidebar, hover=False, text_color=c.muted,
                               command=lambda p=pid: self.show_page(p))
-            b.pack(fill="x", padx=14, pady=1)
+            b.pack(fill="x", padx=12, pady=1)
             b.bind("<Enter>", lambda e, p=pid: self._nav_hover(p, True), add="+")
             b.bind("<Leave>", lambda e, p=pid: self._nav_hover(p, False), add="+")
             self._nav[pid] = b
@@ -226,7 +226,7 @@ class App(ctk.CTk):
 
     def _nav_target(self, pid: str, hover: bool) -> str:
         if pid == self._current:
-            return theme.blend(c.sidebar, c.accent, 0.22)
+            return theme.blend(c.sidebar, c.accent, 0.30)
         return theme.blend(c.sidebar, "#FFFFFF", 0.07) if hover else c.sidebar
 
     def _nav_fade(self, pid: str, target: str, ms: int = 140) -> None:
@@ -245,6 +245,7 @@ class App(ctk.CTk):
     def _move_indicator(self, pid: str) -> None:
         b = self._nav[pid]
         self.update_idletasks()
+        return
         y = b.winfo_y() + (b.winfo_height() - 22) // 2
         if not self.nav_indicator.winfo_ismapped():
             self.nav_indicator.place(x=4, y=y)

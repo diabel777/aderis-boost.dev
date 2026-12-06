@@ -69,10 +69,12 @@ def _clean_theme(user: dict, base: dict) -> dict:
                       and not isinstance(nv, bool) and 0 <= nv <= 4000}
         elif k == "animations" and isinstance(v, bool):
             out[k] = v
+        elif k == "accent_name" and isinstance(v, str) and re.fullmatch(r"[a-z]{3,12}", v):
+            out[k] = v
     return out
 
 
-THEME_GEN = 2
+THEME_GEN = 3
 
 
 def load_theme() -> dict:

@@ -19,24 +19,6 @@ from ..theme import c, font
 log = logging.getLogger(__name__)
 
 
-THEMES = {
-    "ios": {"name": "iOS", "colors": {"bg": "#000000", "sidebar": "#0B0B0D", "card": "#1C1C1E", "card_hover": "#2C2C2E",
-            "border": "#2C2C2E", "accent": "#0A84FF", "accent_hover": "#409CFF", "accent2": "#64D2FF"}},
-    "aderis": {"name": "Aderis", "colors": {"bg": "#0A0B14", "sidebar": "#0E0F1B", "card": "#14152A", "card_hover": "#1B1C36",
-               "border": "#26274A", "accent": "#8B5CF6", "accent_hover": "#A78BFA", "accent2": "#C084FC"}},
-    "ocean": {"name": "Ocean", "colors": {"bg": "#08111A", "sidebar": "#0B1622", "card": "#0F1D2C", "card_hover": "#142739",
-              "border": "#1B3147", "accent": "#0EA5E9", "accent_hover": "#38BDF8", "accent2": "#22D3EE"}},
-    "aurora": {"name": "Aurora", "colors": {"bg": "#08140F", "sidebar": "#0B1A14", "card": "#0F2119", "card_hover": "#142B21",
-               "border": "#1B3A2D", "accent": "#10B981", "accent_hover": "#34D399", "accent2": "#2DD4BF"}},
-    "sunset": {"name": "Zachód", "colors": {"bg": "#150C0C", "sidebar": "#1B0F0F", "card": "#241414", "card_hover": "#2E1A1A",
-               "border": "#442424", "accent": "#F97316", "accent_hover": "#FB923C", "accent2": "#F43F5E"}},
-    "rose": {"name": "Róż", "colors": {"bg": "#14090F", "sidebar": "#1A0C14", "card": "#23101C", "card_hover": "#2D1524",
-             "border": "#44203A", "accent": "#EC4899", "accent_hover": "#F472B6", "accent2": "#A78BFA"}},
-    "oled": {"name": "OLED", "colors": {"bg": "#000000", "sidebar": "#050505", "card": "#0C0C0E", "card_hover": "#141417",
-             "border": "#1E1E24", "accent": "#8B5CF6", "accent_hover": "#A78BFA", "accent2": "#22D3EE"}},
-}
-
-
 class SettingsPage(Page):
     def _integrity_text(self) -> str:
         r = getattr(self.app, "integrity_result", None)
@@ -115,18 +97,19 @@ class SettingsPage(Page):
         # --- wygląd
         ac = w.card(body)
         ac.grid(row=4, column=0, sticky="ew", pady=(14, 0))
-        w.label(ac, "Wygląd i tło", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 4))
-        w.label(ac, "Wybierz motyw kolorów. Zmiana działa od razu, bez restartu.", "small", c.muted).pack(fill="x", padx=22)
+        w.label(ac, "Kolor aplikacji", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 4))
+        w.label(ac, "Styl aplikacji jest zawsze taki sam (iOS). Wybierasz tylko kolor - zmiana działa od razu.", "small", c.muted).pack(fill="x", padx=22)
         tr = ctk.CTkFrame(ac, fg_color="transparent")
-        tr.pack(fill="x", padx=22, pady=(10, 4))
-        for i, (key, th) in enumerate(THEMES.items()):
+        tr.pack(fill="x", padx=22, pady=(12, 4))
+        for i, (key, (acc, acc2, nm)) in enumerate(theme.ACCENTS.items()):
             col = ctk.CTkFrame(tr, fg_color="transparent")
             col.grid(row=0, column=i, padx=5)
-            sw = ctk.CTkButton(col, text="", width=74, height=46, corner_radius=12, fg_color=th["colors"]["card"],
-                               hover_color=th["colors"]["card_hover"], border_width=3, border_color=th["colors"]["accent"],
-                               command=lambda k=key: self.apply_theme(k))
+            sel = key == c.accent_name
+            sw = ctk.CTkButton(col, text="✓" if sel else "", width=44, height=44, corner_radius=22, fg_color=acc, hover_color=acc2,
+                               text_color="#FFFFFF", font=font("heading", "bold"), border_width=3 if sel else 0,
+                               border_color="#FFFFFF", command=lambda k=key: self.apply_theme(k))
             sw.pack()
-            w.label(col, th["name"], "small", c.muted).pack(pady=(3, 0))
+            w.label(col, nm, "small", c.text if sel else c.muted).pack(pady=(3, 0))
         self.anim_var = tk.BooleanVar(value=anim.enabled())
         w.switch(ac, "Animacje interfejsu", variable=self.anim_var, command=self.toggle_anim).pack(anchor="w", padx=22, pady=(10, 16))
 
@@ -269,7 +252,7 @@ class SettingsPage(Page):
         f.write_text(json.dumps(cur, indent=1, ensure_ascii=False), encoding="utf-8")
 
     def apply_theme(self, key: str) -> None:
-        self._write_theme(colors=THEMES[key]["colors"], _aderis_theme=key)
+        self._write_theme(accent_name=key)
         self.app.toast.show("Motyw zmieniony.", "ok")
         self.after(50, lambda: self.app.rebuild_ui("settings"))
 

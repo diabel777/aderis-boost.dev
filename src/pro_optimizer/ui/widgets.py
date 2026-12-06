@@ -60,7 +60,8 @@ class Bg:
 # --------------------------------------------------------------------------- podstawowe elementy
 def card(master, **kw) -> ctk.CTkFrame:
     kw.setdefault("fg_color", c.card)
-    return ctk.CTkFrame(master, corner_radius=r.card, border_width=0, **kw)
+    kw.setdefault("border_color", c.edge)
+    return ctk.CTkFrame(master, corner_radius=r.card, border_width=1, **kw)
 
 
 def label(master, text: str = "", kind: str = "body", color: Optional[str] = None, weight: str = "normal", **kw):
@@ -80,15 +81,16 @@ _STYLES = {
 
 def button(master, text: str, command: Optional[Callable] = None, style: str = "primary", height: int = 38, **kw):
     opts = _STYLES[style]()
-    opts.update(kw)
-    return ctk.CTkButton(master, text=text, command=command, height=height, corner_radius=r.button,
+    opts.update({k: v for k, v in kw.items() if k != "corner_radius"})
+    kw_r = kw.pop("corner_radius", None) if "corner_radius" in kw else None
+    return ctk.CTkButton(master, text=text, command=command, height=height, corner_radius=kw_r or height // 2,   # kapsuła jak w iOS
                          font=font("body", "bold"), **opts)
 
 
 def switch(master, text: str, command: Optional[Callable] = None, **kw):
     return ctk.CTkSwitch(master, text=text, command=command, font=font("body"), text_color=c.text,
-                         progress_color=c.accent, button_color="#FFFFFF", button_hover_color="#E5E7EB",
-                         fg_color=theme.blend(c.card, "#FFFFFF", 0.14), **kw)
+                         progress_color=c.success, button_color="#FFFFFF", button_hover_color="#F2F2F7",
+                         switch_width=46, switch_height=26, fg_color=theme.blend(c.card, "#FFFFFF", 0.20), **kw)
 
 
 def checkbox(master, text: str, variable=None, command: Optional[Callable] = None, **kw):
@@ -117,18 +119,18 @@ def scroll_frame(master, **kw):
 def badge(master, text: str, color: Optional[str] = None):
     col = color or c.accent
     return ctk.CTkLabel(master, text=f"  {text}  ", font=font("small", "bold"), text_color=col,
-                        fg_color=theme.blend(c.card, col, 0.16), corner_radius=8, height=20)
+                        fg_color=theme.blend(c.card, col, 0.16), corner_radius=10, height=22)
 
 
 def divider(master):
-    return ctk.CTkFrame(master, height=1, fg_color=c.border)
+    return ctk.CTkFrame(master, height=1, fg_color=c.edge)
 
 
 class StatTile(ctk.CTkFrame):
     """Kafelek: tytuł, duża wartość, podpis i opcjonalny pasek."""
 
     def __init__(self, master, title: str, with_bar: bool = True, bar_color: Optional[str] = None):
-        super().__init__(master, corner_radius=r.card, border_width=0, fg_color=c.card)
+        super().__init__(master, corner_radius=r.card, border_width=1, border_color=c.edge, fg_color=c.card)
         self.t = label(self, title.upper(), "small", c.muted, "bold")
         self.t.pack(fill="x", padx=18, pady=(16, 0))
         self.v = label(self, "—", "title", c.text, "bold")
