@@ -72,9 +72,14 @@ def _clean_theme(user: dict, base: dict) -> dict:
     return out
 
 
+THEME_GEN = 2
+
+
 def load_theme() -> dict:
     base = _read(paths.resource_dir() / "config" / "theme.json") or {}
     user = _read(paths.config_dir() / "theme.json")
+    if isinstance(user, dict) and user.get("_gen") != THEME_GEN:      # zapis ze starego wyglądu (fiolet/róż) - nowy styl iOS wygrywa
+        user = None
     return deep_merge(base, _clean_theme(user, base)) if isinstance(user, dict) else base
 
 

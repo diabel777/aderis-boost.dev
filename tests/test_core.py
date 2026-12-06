@@ -225,8 +225,10 @@ class TestConfigLayering(Env):
         self.assertTrue(apps["discord"]["paths"])           # reszta pól zostaje
         (paths.config_dir() / "theme.json").write_text("{ zepsuty json")
         self.assertIn("colors", config.load_theme())         # zepsuty plik nie wywala aplikacji
-        (paths.config_dir() / "theme.json").write_text(json.dumps({"colors": {"accent": "#ff0000"}}))
+        (paths.config_dir() / "theme.json").write_text(json.dumps({"_gen": config.THEME_GEN, "colors": {"accent": "#ff0000"}}))
         t = config.load_theme(); self.assertEqual(t["colors"]["accent"], "#ff0000"); self.assertIn("bg", t["colors"])
+        (paths.config_dir() / "theme.json").write_text(json.dumps({"colors": {"accent": "#ff0000"}}))   # stary zapis = nowy styl iOS
+        self.assertNotEqual(config.load_theme()["colors"]["accent"], "#ff0000")
 
     def test_settings_roundtrip_and_corruption(self):
         s = settings_mod.Settings(); s.set("max_backups", 7)

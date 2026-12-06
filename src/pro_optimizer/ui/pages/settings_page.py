@@ -17,6 +17,8 @@ from ..theme import c, font
 
 
 THEMES = {
+    "ios": {"name": "iOS", "colors": {"bg": "#000000", "sidebar": "#0B0B0D", "card": "#1C1C1E", "card_hover": "#2C2C2E",
+            "border": "#2C2C2E", "accent": "#0A84FF", "accent_hover": "#409CFF", "accent2": "#64D2FF"}},
     "aderis": {"name": "Aderis", "colors": {"bg": "#0A0B14", "sidebar": "#0E0F1B", "card": "#14152A", "card_hover": "#1B1C36",
                "border": "#26274A", "accent": "#8B5CF6", "accent_hover": "#A78BFA", "accent2": "#C084FC"}},
     "ocean": {"name": "Ocean", "colors": {"bg": "#08111A", "sidebar": "#0B1622", "card": "#0F1D2C", "card_hover": "#142739",
@@ -260,6 +262,7 @@ class SettingsPage(Page):
         if "colors" in changes:
             cur["colors"] = {**(cur.get("colors") or {}), **changes.pop("colors")}
         cur.update(changes)
+        cur["_gen"] = 2
         f.write_text(json.dumps(cur, indent=1, ensure_ascii=False), encoding="utf-8")
 
     def apply_theme(self, key: str) -> None:
