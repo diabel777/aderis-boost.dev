@@ -134,7 +134,7 @@ class App(ctk.CTk):
 
     # ------------------------------------------------------------------ układ
     def _build_layout(self) -> None:
-        from .pages import (antivirus_page, assistant_page, automation_page, backups_page, cleaner_page, dashboard, diagnostics_page,
+        from .pages import (cloud_page, disk_page, antivirus_page, assistant_page, automation_page, backups_page, cleaner_page, dashboard, diagnostics_page,
                             assistant_page, controllers_page, downloads_page, drivers_page, fan_page, games_page, settings_page, speedtest_page, system_page)
         self.page_defs = [
             ("dashboard", "Panel główny", dashboard.DashboardPage),
@@ -150,6 +150,8 @@ class App(ctk.CTk):
             ("antivirus", "Ochrona", antivirus_page.AntivirusPage),
             ("drivers", "Sterowniki", drivers_page.DriversPage),
             ("backups", "Kopie zapasowe", backups_page.BackupsPage),
+            ("cloud", "Chmura", cloud_page.CloudPage),
+            ("disk", "Dysk", disk_page.DiskPage),
             ("downloads", "Pobrane", downloads_page.DownloadsPage),
             ("settings", "Ustawienia", settings_page.SettingsPage),
         ]
@@ -163,7 +165,7 @@ class App(ctk.CTk):
         ctk.CTkFrame(self, width=1, corner_radius=0, fg_color=c.edge).grid(row=0, column=0, sticky="nse")
 
         logo = ctk.CTkFrame(side, fg_color="transparent")
-        logo.pack(fill="x", padx=20, pady=(20, 14))
+        logo.pack(fill="x", padx=20, pady=(14, 8))
         self._logo_img = None
         try:
             from PIL import Image
@@ -187,10 +189,10 @@ class App(ctk.CTk):
         self._nav_anim = anim.Animator()
         self._nav_col: dict[str, str] = {}
         for pid, title, _cls in self.page_defs:
-            b = ctk.CTkButton(navwrap, text=title, anchor="w", height=36, corner_radius=18, font=font("body", "bold"),
+            b = ctk.CTkButton(navwrap, text=title, anchor="w", height=31, corner_radius=16, font=font("body", "bold"),
                               fg_color=c.sidebar, hover=False, text_color=c.muted,
                               command=lambda p=pid: self.show_page(p))
-            b.pack(fill="x", padx=12, pady=1)
+            b.pack(fill="x", padx=12, pady=0)
             b.bind("<Enter>", lambda e, p=pid: self._nav_hover(p, True), add="+")
             b.bind("<Leave>", lambda e, p=pid: self._nav_hover(p, False), add="+")
             self._nav[pid] = b
@@ -324,6 +326,9 @@ class App(ctk.CTk):
                 return storage.where_label(res["disk"], res["cloud"])
             self.bg.run(lambda: autobackup.create(self.settings, self.games, "Automatyczna kopia"), done,
                         lambda e: log.info("Automatyczna kopia nie powiodła się: %s", e))
+        from .. import disklimits
+        lim = int(self.settings.get("disk_limit_mb", disklimits.DEFAULT_LIMIT_MB) or 0)
+        self.bg.run(lambda: disklimits.enforce(lim), None, lambda e: log.info("Limit dysku: %s", e))
         self.after(6 * 3600 * 1000, self._auto_backup_tick)
 
     def cloud_sync(self, fn, ok_msg: Optional[str]) -> None:

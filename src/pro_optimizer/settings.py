@@ -16,6 +16,7 @@ DEFAULTS: dict[str, Any] = {
     "auto_reapply_roblox": True,
     "roblox_profile": {"preset": "balanced", "fps": 0, "targets": ["player", "studio"], "merge": True},
     "max_backups": 30,
+    "disk_limit_mb": 2048,   # limit miejsca na kopie i raporty (0 = bez limitu)
     "confirm_destructive": True,
     "tweaks_backup": {},
     "roblox_applied": False,

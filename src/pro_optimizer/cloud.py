@@ -326,3 +326,24 @@ def load_chat() -> list[dict]:
 def delete_kind(kind: str) -> None:
     for it in list_items(kind):
         delete_item(int(it["id"]))
+
+
+# --------------------------------------------------------------------------- limity i udostępnianie (4.10)
+def quota() -> dict:
+    """Zajętość chmury: {'kinds': {kind: {count, limit, bytes}}, 'total_bytes', 'shares': {used, limit}}."""
+    d = _authed("GET", "/api/app/quota")
+    return {"kinds": d.get("kinds") or {}, "total_bytes": int(d.get("total_bytes") or 0), "shares": d.get("shares") or {"used": 0, "limit": 3}}
+
+
+def shares() -> list[dict]:
+    return list(_authed("GET", "/api/app/shares").get("shares", []))
+
+
+def share_report(item_id: int) -> dict:
+    """Tworzy publiczny link do raportu. Zwraca {'url','used','limit'}. Błąd (np. limit 3 linków) -> CloudError z opisem."""
+    d = _authed("POST", "/api/app/shares", {"item_id": int(item_id)})
+    return {"url": str(d.get("url", "")), "used": int(d.get("used", 0)), "limit": int(d.get("limit", 3))}
+
+
+def unshare(share_id: int) -> None:
+    _authed("DELETE", f"/api/app/shares/{int(share_id)}")
