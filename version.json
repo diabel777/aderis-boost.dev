@@ -1,11 +1,11 @@
 {
-  "version": "4.9.2",
+  "version": "4.9.4",
   "notes": "",
   "package": {
-    "url": "https://github.com/diabel777/roblox-optimizer/releases/download/v4.9.2/ProUltimateOptimizer-4.9.2.zip",
-    "sha256": "06eef243557ca78172d84a815295d4c566f0523eecffce35a2a6dfcf69544b21",
-    "size": 20110767
+    "url": "https://github.com/diabel777/aderis-boost.dev/releases/download/v4.9.4/ProUltimateOptimizer-4.9.4.zip",
+    "sha256": "b5643194e85a6f6610dcf57177cab50d8b2364aa447afd7013da60364497c9c7",
+    "size": 20113891
   },
-  "download_url": "https://github.com/diabel777/roblox-optimizer/releases/latest/download/ProUltimateOptimizer-Setup.exe",
-  "signature": "cd77eeecbc31bf11a2691d2f6f3970caf35b3d9088b5a171dd688bc2f5e839c50b7b8344c513a09fdd12f0e8c03f9ce68da1adb2c84e916af1651b782cc40104"
+  "download_url": "https://github.com/diabel777/aderis-boost.dev/releases/latest/download/ProUltimateOptimizer-Setup.exe",
+  "signature": "7860a663d64116d03d8e13fb11ee6e7c42cf154104c65b89eabfaa9178691914cad6be7853d31b3e93c5c6aa15f4cd73811a2afbbd896dfe75bc32c3ca19ef02"
 }
