@@ -112,14 +112,14 @@ class TestInstall(Env):
         (root / "Backups" / "b.bak").write_text("x"); (root / "settings.json").write_text("{}")
         install.uninstall(remove_data=False)
         self.assertFalse(list(root.glob("app-*")))
-        deadline = time.time() + 10                              # Windows: launcher kasuje się z opóźnieniem (osobny cmd)
+        deadline = time.time() + 30                              # Windows: launcher kasuje się z opóźnieniem (osobny cmd)
         while (root / LAUNCHER_EXE).exists() and time.time() < deadline:
             time.sleep(0.25)
         self.assertFalse((root / LAUNCHER_EXE).exists())
         self.assertTrue((root / "Backups" / "b.bak").exists())    # dane zostały
         self.assertTrue((root / "settings.json").exists())
         install.uninstall(remove_data=True)
-        deadline = time.time() + 10
+        deadline = time.time() + 30
         while root.exists() and time.time() < deadline:
             time.sleep(0.25)
         self.assertFalse(root.exists())

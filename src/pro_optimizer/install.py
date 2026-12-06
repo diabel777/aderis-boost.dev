@@ -170,8 +170,10 @@ def _delete_after_exit(targets: list[Path]) -> None:
 
 
 def deferred_delete_cmdline(targets: list[Path]) -> str:
+    """Kasowanie z ponowieniami (po 2 s, 3 s i 5 s) - antywirus albo wygasający proces potrafią chwilowo zablokować plik."""
     parts = [f'rmdir /s /q "{t}"' if t.is_dir() else f'del /f /q "{t}"' for t in targets]
-    return 'cmd.exe /d /s /c "ping -n 3 127.0.0.1 >nul & ' + " & ".join(parts) + '"'
+    rounds = [f"ping -n {n} 127.0.0.1 >nul & " + " & ".join(parts) for n in (3, 4, 6)]
+    return 'cmd.exe /d /s /c "' + " & ".join(rounds) + '"'
 
 
 def _is_our_root(root: Path) -> bool:
