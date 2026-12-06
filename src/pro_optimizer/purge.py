@@ -62,5 +62,5 @@ def purge(settings, progress: Optional[Callable[[str], None]] = None) -> list[st
     """Cofa zmiany i odinstalowuje aplikację razem z danymi (po zamknięciu procesu kasuje katalog)."""
     out = revert_everything(settings, progress)
     (progress or (lambda m: None))("Usuwam aplikację i wszystkie jej pliki…")
-    out += install.uninstall(remove_data=True)
+    out += install.uninstall(remove_data=True, from_app=True)
     return out

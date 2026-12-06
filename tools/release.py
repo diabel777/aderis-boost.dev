@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from pro_optimizer import ed25519, security                         # noqa: E402
 from pro_optimizer.version import APP_EXE, SETUP_EXE, VERSION      # noqa: E402
 
-REPO = "diabel777/roblox-optimizer"
+REPO = "diabel777/aderis-boost.dev"
 KEY_FILE = ROOT / "keys" / "release_private.key"
 PUB_FILE = ROOT / "src" / "pro_optimizer" / "update_key.py"
 

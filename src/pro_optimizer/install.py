@@ -172,7 +172,8 @@ def _delete_after_exit(targets: list[Path]) -> None:
 def deferred_delete_cmdline(targets: list[Path]) -> str:
     """Kasowanie z ponowieniami (po 2 s, 3 s i 5 s) - antywirus albo wygasający proces potrafią chwilowo zablokować plik."""
     parts = [f'rmdir /s /q "{t}"' if t.is_dir() else f'del /f /q "{t}"' for t in targets]
-    rounds = [f"ping -n {n} 127.0.0.1 >nul & " + " & ".join(parts) for n in (3, 4, 6)]
+    kill = f"taskkill /f /im {APP_EXE} >nul 2>&1 & taskkill /f /im {LAUNCHER_EXE} >nul 2>&1 & "
+    rounds = [f"ping -n {n} 127.0.0.1 >nul & " + kill + " & ".join(parts) for n in (4, 4, 6)]
     return 'cmd.exe /d /s /c "' + " & ".join(rounds) + '"'
 
 
@@ -183,13 +184,14 @@ def _is_our_root(root: Path) -> bool:
     return root.name.lower() == APP_ID.lower() and len(root.parts) > 2
 
 
-def uninstall(remove_data: bool = False, root: Optional[Path] = None) -> list[str]:
+def uninstall(remove_data: bool = False, root: Optional[Path] = None, from_app: bool = False) -> list[str]:
     """Usuwa aplikację. Zwraca listę tego, co zrobiono. Dane (Backups, config...) tylko gdy remove_data."""
     root = Path(root) if root else paths.install_root()
     if not _is_our_root(root):
         raise RuntimeError(f"Odmowa usunięcia nieoczekiwanego katalogu: {root}")
     done = []
-    shell.stop_running_app()
+    if not from_app:                       # z działającej aplikacji NIE zabijamy samych siebie - kasowanie dokończy osobny cmd
+        shell.stop_running_app()
     shell.remove_shortcuts()
     shell.unregister_uninstall()
     done.append("skróty i wpis w Aplikacjach")

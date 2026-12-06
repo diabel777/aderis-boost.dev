@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import tkinter as tk
 import tkinter.filedialog as fd
 
@@ -14,6 +15,8 @@ from ...version import APP_NAME, VERSION
 from .. import anim, theme, widgets as w
 from ..app import Page
 from ..theme import c, font
+
+log = logging.getLogger(__name__)
 
 
 THEMES = {
@@ -136,7 +139,7 @@ class SettingsPage(Page):
                     "Nic z niej nie zostaje. Tego nie można cofnąć.", "small", c.muted, wraplength=700).pack(fill="x", padx=22)
         self.purge_out = w.label(dc, "", "small", c.muted, wraplength=700)
         self.purge_out.pack(fill="x", padx=22)
-        w.button(dc, "Usuń aplikację i wszystkie pliki", self.purge_all, "danger", height=38, width=260).pack(anchor="w", padx=22, pady=(8, 16))
+        w.button(dc, "Usuń aplikację i wszystkie pliki…", self.purge_all, "danger", height=38, width=260).pack(anchor="w", padx=22, pady=(8, 16))
 
         # --- bezpieczeństwo
         sc = w.card(body)
@@ -274,23 +277,69 @@ class SettingsPage(Page):
         self._write_theme(animations=bool(self.anim_var.get()))
         anim.set_enabled(self.anim_var.get())
 
+    PURGE_REASONS = ["Wybierz powód…", "Nie potrzebuję już tej aplikacji", "Aplikacja jest za wolna", "Coś nie działa",
+                     "Przechodzę na inne narzędzie", "Chcę zainstalować od nowa", "Inny powód"]
+
     def purge_all(self) -> None:
-        if not w.confirm(self, "Usuń całkowicie",
-                         "Aplikacja cofnie swoje zmiany i usunie się razem z WSZYSTKIMI danymi (ustawienia, kopie zapasowe, logi).\n\n"
-                         "Tego nie można cofnąć. Kontynuować?", "Usuń wszystko"):
-            return
-        if not w.confirm(self, "Ostatnie potwierdzenie", "Na pewno usunąć Aderis Boost i wszystkie jego pliki?", "Tak, usuń"):
-            return
-        self.purge_out.configure(text="Pracuję…", text_color=c.muted)
+        """Jedno okno: ostrzeżenie, powód, potwierdzenie. Dopiero „Usuń” uruchamia kasowanie."""
+        top = ctk.CTkToplevel(self)
+        top.title("Usuń Aderis Boost")
+        top.configure(fg_color=c.bg)
+        top.resizable(False, False)
+        top.transient(self.winfo_toplevel())
+        box = w.card(top, fg_color=c.card)
+        box.pack(fill="both", expand=True, padx=14, pady=14)
+        w.label(box, "Usunąć Aderis Boost całkowicie?", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(20, 6))
+        w.label(box, "Aplikacja cofnie swoje zmiany w Windows i w grach, a potem usunie siebie razem ze WSZYSTKIM: ustawieniami, "
+                     "kopiami zapasowymi, logami, skrótami, wpisem w Aplikacjach i autostartem. Nic z niej nie zostanie. "
+                     "Dane w chmurze zostają (usuniesz je na stronie).\n\nTego nie można cofnąć.", "body", c.muted,
+                wraplength=440).pack(fill="x", padx=22, pady=(0, 12))
+        w.label(box, "Dlaczego usuwasz? (pomaga nam ulepszać aplikację)", "small", c.muted).pack(fill="x", padx=22)
+        reason = tk.StringVar(value=self.PURGE_REASONS[0])
+        w.option_menu(box, self.PURGE_REASONS, command=lambda v: reason.set(v), width=440).pack(padx=22, pady=(4, 8))
+        note = ctk.CTkEntry(box, placeholder_text="Dodatkowy komentarz (nieobowiązkowo)", width=440, height=34)
+        note.pack(padx=22, pady=(0, 10))
+        chk = tk.BooleanVar(value=False)
+        w.switch(box, "Rozumiem, że to usunie wszystkie pliki aplikacji", variable=chk).pack(anchor="w", padx=22, pady=(0, 6))
+        status = w.label(box, "", "small", c.muted, wraplength=440)
+        status.pack(fill="x", padx=22)
+        row = ctk.CTkFrame(box, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=(8, 18))
+        cancel = w.button(row, "Anuluj", top.destroy, "ghost", width=110)
+        cancel.pack(side="right", padx=(8, 0))
+        go = w.button(row, "Usuń wszystko", lambda: start(), "danger", width=150)
+        go.pack(side="right")
 
-        def work():
-            from ... import purge
-            return purge.purge(self.app.settings, lambda m: self.after(0, lambda: self.purge_out.configure(text=m)))
+        def start():
+            if not chk.get():
+                status.configure(text="Zaznacz przełącznik „Rozumiem…”, aby kontynuować.", text_color=c.warning)
+                return
+            why = reason.get() if reason.get() != self.PURGE_REASONS[0] else "(nie podano)"
+            log.info("Usuwanie aplikacji na życzenie użytkownika. Powód: %s | %s", why, note.get().strip()[:200])
+            go.configure(state="disabled")
+            cancel.configure(state="disabled")
+            status.configure(text="Pracuję…", text_color=c.muted)
 
-        def done(res):
-            self.purge_out.configure(text="Gotowe. Aplikacja zamknie się i usunie resztę plików.", text_color=c.success)
-            self.after(1500, self.app.quit_app)
-        self.app.bg.run(work, done)
+            def work():
+                from ... import purge
+                return purge.purge(self.app.settings, lambda m: self.after(0, lambda: status.configure(text=m, text_color=c.muted)))
+
+            def done(_res):
+                status.configure(text="Gotowe. Aplikacja zamknie się i usunie resztę plików.", text_color=c.success)
+                self.after(1800, self.app.quit_app)
+
+            def fail(e):
+                status.configure(text=f"Nie udało się usunąć: {e}", text_color=c.danger)
+                go.configure(state="normal")
+                cancel.configure(state="normal")
+            self.app.bg.run(work, done, fail)
+
+        top.update_idletasks()
+        w._center(top, self.winfo_toplevel(), 500, box.winfo_reqheight() + 32)
+        try:
+            top.after(50, lambda: (top.lift(), top.focus_force(), top.grab_set()))
+        except Exception:
+            pass
 
     def on_show(self) -> None:
         self._sync()

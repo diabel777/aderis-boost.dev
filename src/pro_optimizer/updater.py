@@ -30,7 +30,7 @@ from .version import APP_EXE, VERSION, parse_version
 
 log = logging.getLogger(__name__)
 
-MANIFEST_URL = "https://raw.githubusercontent.com/diabel777/roblox-optimizer/main/version.json"
+MANIFEST_URL = "https://raw.githubusercontent.com/diabel777/aderis-boost.dev/main/version.json"
 MAX_PACKAGE_BYTES = 400 * 1024 * 1024
 _VERSION_RE = re.compile(r"^\d+(\.\d+){1,3}$")
 

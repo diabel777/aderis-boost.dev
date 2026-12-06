@@ -129,7 +129,7 @@ class TestInstall(Env):
         a = self.mk("Local/ProUltimateOptimizer/ProUltimateOptimizer.exe", 5)
         d = self.tmp / "Local" / "ProUltimateOptimizer" / "app-4.0.0"; d.mkdir(parents=True)
         cmd = install.deferred_delete_cmdline([a, d])
-        self.assertTrue(cmd.startswith('cmd.exe /d /s /c "ping -n 3 127.0.0.1 >nul & '))
+        self.assertTrue(cmd.startswith('cmd.exe /d /s /c "ping -n 4 127.0.0.1 >nul & '))
         self.assertNotIn('\\"', cmd)
         self.assertIn(f'del /f /q "{a}"', cmd)
         self.assertIn(f'rmdir /s /q "{d}"', cmd)
