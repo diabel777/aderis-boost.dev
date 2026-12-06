@@ -1,11 +1,11 @@
 {
-  "version": "4.9.1",
+  "version": "4.9.2",
   "notes": "",
   "package": {
-    "url": "https://github.com/diabel777/roblox-optimizer/releases/download/v4.9.1/ProUltimateOptimizer-4.9.1.zip",
-    "sha256": "d24fcc7c6e1c94e35135d7943a3c4d1597a3254e6343d104af0a9b13bfd8d1e9",
-    "size": 20105933
+    "url": "https://github.com/diabel777/roblox-optimizer/releases/download/v4.9.2/ProUltimateOptimizer-4.9.2.zip",
+    "sha256": "06eef243557ca78172d84a815295d4c566f0523eecffce35a2a6dfcf69544b21",
+    "size": 20110767
   },
   "download_url": "https://github.com/diabel777/roblox-optimizer/releases/latest/download/ProUltimateOptimizer-Setup.exe",
-  "signature": "f1672ec60327ed3cbd427b64bd3a568e5ef7aeb1174f32c93fc14672d62d6e05b83c6426463c5a8945c76660bdca83ab822c9cc207d312345e8bf125edc1a103"
+  "signature": "cd77eeecbc31bf11a2691d2f6f3970caf35b3d9088b5a171dd688bc2f5e839c50b7b8344c513a09fdd12f0e8c03f9ce68da1adb2c84e916af1651b782cc40104"
 }
