@@ -1,3 +1,4 @@
+import unittest
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import os as _os
@@ -63,3 +64,37 @@ def test_share_report_parses_and_surfaces_server_error(monkeypatch):
     monkeypatch.setattr(cloud, "_authed", boom)
     with pytest.raises(cloud.CloudError):
         cloud.share_report(6)
+
+
+class TestPadsStageC(unittest.TestCase):
+    def test_palette_and_custom_modes(self):
+        from pro_optimizer import gamepad as gp
+        cfg = gp.sanitize({"mode": "palette", "palette": [[255, 0, 0], [0, 0, 255], "x", [1, 2]], "palette_style": "bad",
+                           "steps": [{"c": [0, 255, 0], "ms": 5, "fade": False}, {"c": [9, 9, 9], "ms": 99999}, 7]})
+        self.assertEqual(cfg["mode"], "palette")
+        self.assertEqual(len(cfg["palette"]), 2)
+        self.assertEqual(cfg["palette_style"], "fade")
+        self.assertEqual([s["ms"] for s in cfg["steps"]], [50, 10000])
+        a = gp.frame_color(cfg, 0.0)
+        b = gp.frame_color(cfg, 3.0)
+        self.assertEqual(len(a), 3)
+        self.assertNotEqual(a, b)
+        cfg["mode"] = "custom"
+        self.assertEqual(gp.frame_color(cfg, 0.01), [0, 255, 0])        # krok 1 skokowy
+        self.assertEqual(gp.frame_color(cfg, 0.06), [9, 9, 9])          # po 50 ms krok 2
+        big = gp.sanitize({"palette": [[i, 0, 0] for i in range(20)], "steps": [{"c": [1, 1, 1]}] * 30})
+        self.assertEqual(len(big["palette"]), gp.MAX_PALETTE)
+        self.assertEqual(len(big["steps"]), gp.MAX_STEPS)
+
+    def test_battery_estimate_fallback_and_measured(self):
+        from pro_optimizer import padbattery as pb
+        t = pb.Tracker()
+        t.add(80, "discharging", now=1000)
+        self.assertIsNotNone(t.minutes_left())           # orientacyjnie od pierwszej próbki
+        self.assertIn("orientacyjnie", pb.describe(t))
+        t.add(78, "discharging", now=1000 + 120)
+        self.assertTrue(t.is_measured())
+        self.assertEqual(t.minutes_left(), 78)           # 1 %/min -> 78 min
+        c = pb.Tracker()
+        c.add(50, "charging", now=0)
+        self.assertIn("naładowania", pb.describe(c))

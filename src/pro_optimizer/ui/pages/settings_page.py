@@ -248,7 +248,7 @@ class SettingsPage(Page):
         if "colors" in changes:
             cur["colors"] = {**(cur.get("colors") or {}), **changes.pop("colors")}
         cur.update(changes)
-        cur["_gen"] = 2
+        cur["_gen"] = config.THEME_GEN
         f.write_text(json.dumps(cur, indent=1, ensure_ascii=False), encoding="utf-8")
 
     def apply_theme(self, key: str) -> None:

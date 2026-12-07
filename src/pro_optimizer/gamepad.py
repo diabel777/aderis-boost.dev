@@ -37,7 +37,13 @@ DEFAULTS: dict[str, Any] = {
     "headphone": 70, "speaker": 70, "mic": 70, "mic_led": False,
     "keep": True, "auto_triggers": True,
     "mode": "static", "speed": 40, "color2": [0, 200, 255],
+    "palette": [[255, 40, 40], [255, 200, 0], [40, 255, 90], [0, 160, 255], [160, 70, 255]],
+    "palette_style": "fade",
+    "steps": [{"c": [255, 40, 40], "ms": 600, "fade": True}, {"c": [0, 160, 255], "ms": 600, "fade": True}],
 }
+
+PALETTE_STYLES = {"fade": "Płynne przejścia", "snap": "Skoki (stroboskop)", "wave": "Fala (miękkie)"}
+MAX_PALETTE, MAX_STEPS = 8, 16
 
 LIGHT_MODES = {
     "static": "Jeden kolor",
@@ -45,6 +51,8 @@ LIGHT_MODES = {
     "breathe": "Oddychanie",
     "pulse2": "Przejście dwóch kolorów",
     "battery": "Kolor wg baterii",
+    "palette": "Kilka kolorów (RGB jak w klawiaturach)",
+    "custom": "Własna animacja (kroki)",
 }
 
 
@@ -74,12 +82,39 @@ def sanitize(cfg: Optional[dict]) -> dict:
     c2 = src.get("color2")
     if isinstance(c2, (list, tuple)) and len(c2) == 3:
         out["color2"] = [clamp(x, 0, 255, 0) for x in c2]
+    out["palette"] = _clean_palette(src.get("palette"))
+    out["palette_style"] = src.get("palette_style") if src.get("palette_style") in PALETTE_STYLES else "fade"
+    out["steps"] = _clean_steps(src.get("steps"))
     for k, v in src.items():                      # pola robocze (_trig, _rgb) przechodzą dalej
         if isinstance(k, str) and k.startswith("_"):
             out[k] = v
     out["keep"] = bool(src.get("keep", True))
     out["auto_triggers"] = bool(src.get("auto_triggers", True))
     return out
+
+
+def _rgb3(x: Any) -> Optional[list[int]]:
+    if isinstance(x, (list, tuple)) and len(x) == 3:
+        return [clamp(v, 0, 255, 0) for v in x]
+    return None
+
+
+def _clean_palette(raw: Any) -> list[list[int]]:
+    cols = [c for c in (_rgb3(x) for x in (raw if isinstance(raw, (list, tuple)) else [])) if c]
+    cols = cols[:MAX_PALETTE]
+    return cols if len(cols) >= 2 else [list(c) for c in DEFAULTS["palette"]]
+
+
+def _clean_steps(raw: Any) -> list[dict]:
+    out = []
+    for st in (raw if isinstance(raw, (list, tuple)) else []):
+        if not isinstance(st, dict):
+            continue
+        col = _rgb3(st.get("c"))
+        if col:
+            out.append({"c": col, "ms": clamp(st.get("ms", 600), 50, 10000, 600), "fade": bool(st.get("fade", True))})
+    out = out[:MAX_STEPS]
+    return out if len(out) >= 2 else [dict(x, c=list(x["c"])) for x in DEFAULTS["steps"]]
 
 
 def _scale255(pct: int) -> int:
@@ -109,6 +144,39 @@ def battery_color(pct: int) -> list[int]:
     return _mix([255, 30, 30], [255, 200, 0], pct / 50) if pct < 50 else _mix([255, 200, 0], [30, 255, 90], (pct - 50) / 50)
 
 
+def _smooth(x: float) -> float:
+    return x * x * (3 - 2 * x)
+
+
+def _palette_color(pal: list, style: str, t: float, speed: int) -> list[int]:
+    """Kolory z palety płyną jeden w drugi (fade/wave) albo skaczą (snap). speed 1-100 = 0.15-1.5 koloru na sekundę."""
+    n = len(pal)
+    pos = t * (0.15 + speed / 100 * 1.35)
+    i, f = int(pos // 1) % n, pos % 1.0
+    a, b = pal[i], pal[(i + 1) % n]
+    if style == "snap":
+        return list(a)
+    if style == "wave":
+        return _mix(a, b, _smooth(f))
+    return _mix(a, b, f)
+
+
+def _steps_color(steps: list, t: float) -> list[int]:
+    """Własna animacja: lista kroków (kolor, czas w ms, płynnie/skokowo), zapętlona."""
+    total = sum(s["ms"] for s in steps) / 1000.0
+    if total <= 0:
+        return list(steps[0]["c"])
+    t %= total
+    for i, s in enumerate(steps):
+        d = s["ms"] / 1000.0
+        if t < d:
+            if s.get("fade", True):
+                return _mix(s["c"], steps[(i + 1) % len(steps)]["c"], t / d)
+            return list(s["c"])
+        t -= d
+    return list(steps[-1]["c"])
+
+
 def frame_color(cfg: dict, t: float, battery_pct: Optional[int] = None) -> list[int]:
     """Kolor paska w chwili t (sekundy) dla wybranego trybu. Czysta funkcja - używa jej i podgląd w UI, i wątek pada."""
     import math
@@ -121,6 +189,10 @@ def frame_color(cfg: dict, t: float, battery_pct: Optional[int] = None) -> list[
         return [round(x * k) for x in col]
     if mode == "pulse2":
         return _mix(col, cfg.get("color2", [0, 200, 255]), 0.5 + 0.5 * math.sin(t * speed / 100 * 4.0))
+    if mode == "palette":
+        return _palette_color(cfg.get("palette") or DEFAULTS["palette"], cfg.get("palette_style", "fade"), t, speed)
+    if mode == "custom":
+        return _steps_color(cfg.get("steps") or DEFAULTS["steps"], t)
     if mode == "battery":
         base = battery_color(battery_pct if battery_pct is not None else 100)
         if battery_pct is not None and battery_pct <= 15:           # niski poziom: miganie

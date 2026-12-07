@@ -122,12 +122,16 @@ class Tray:
         if self._icon:
             threading.Thread(target=self._icon.run, daemon=True).start()
 
-    def notify(self, text: str, title: str = "") -> None:
+    def notify(self, text: str, title: str = "") -> bool:
+        """Dymek Windows z zasobnika. True = przekazano systemowi (czy Windows go pokaże, zależy od ustawień
+        „Nie przeszkadzać”/Asystenta skupienia)."""
         try:
             if self._icon:
                 self._icon.notify(text, title)
+                return True
         except Exception:
-            pass
+            log.warning("Powiadomienie systemowe nie powiodło się", exc_info=True)
+        return False
 
     def stop(self) -> None:
         try:

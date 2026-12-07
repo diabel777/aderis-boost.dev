@@ -6,6 +6,8 @@ import threading
 import time
 from typing import Callable, Optional
 
+# orientacyjne tempo (%/min) zanim zmierzymy własne: DualSense ~8 h pracy, ~2,5 h ładowania
+FALLBACK_RATE = {"discharging": 100 / 480, "charging": 100 / 150}
 ALERT_DEFAULTS = {"enabled": True, "drop": 5, "low": 15, "full": True}
 
 
@@ -45,9 +47,12 @@ class Tracker:
             return None
         t0, p0, _ = self.samples[0]
         t1, p1, _ = self.samples[-1]
-        if t1 - t0 < 180 or p0 == p1:
+        if t1 - t0 < 90 or p0 == p1:
             return None
         return (p1 - p0) / ((t1 - t0) / 60)
+
+    def is_measured(self) -> bool:
+        return self.rate_per_min() is not None
 
     def minutes_left(self) -> Optional[int]:
         """Ile minut jeszcze popracuje (przy rozładowywaniu) albo ile do pełna (przy ładowaniu)."""
@@ -56,7 +61,9 @@ class Tracker:
         _, pct, state = self.samples[-1]
         r = self.rate_per_min()
         if r is None:
-            return None
+            r = {"discharging": -FALLBACK_RATE["discharging"], "charging": FALLBACK_RATE["charging"]}.get(state)
+            if r is None:
+                return None
         if state == "discharging" and r < 0:
             return round(pct / -r)
         if state == "charging" and r > 0:
@@ -95,10 +102,12 @@ def describe(tracker: Tracker) -> str:
     """Zdanie dla człowieka: 'Wystarczy jeszcze na ok. 3 h 20 min' itp."""
     m = tracker.minutes_left()
     if m is None or not tracker.samples:
-        return "Szacunek czasu pojawi się po kilku minutach pomiarów."
+        st = tracker.samples[-1][2] if tracker.samples else ""
+        return "Pełna bateria - nic do liczenia." if st == "full" else "Brak odczytu baterii - podłącz pad."
     h, mm = divmod(m, 60)
     txt = f"{h} h {mm} min" if h else f"{mm} min"
-    return ("Wystarczy jeszcze na ok. " if tracker.samples[-1][2] == "discharging" else "Do pełnego naładowania ok. ") + txt
+    pre = "Wystarczy jeszcze na ok. " if tracker.samples[-1][2] == "discharging" else "Do pełnego naładowania ok. "
+    return pre + txt + ("" if tracker.is_measured() else "  (orientacyjnie - liczę dokładniej)")
 
 
 class Watcher:
@@ -118,9 +127,15 @@ class Watcher:
     def stop(self) -> None:
         self._stop.set()
 
+    def feed(self, pct: int, state: str) -> None:
+        """Dodatkowa próbka z UI (strona Pady odczytuje baterię sama) - bez alertów, żeby się nie dublowały."""
+        self.tracker.add(pct, state)
+
     def _run(self) -> None:
         from . import gamepad as gp
-        while not self._stop.wait(self.interval):
+        first = True
+        while first or not self._stop.wait(self.interval):
+            first = False
             try:
                 if not gp.available():
                     continue

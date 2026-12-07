@@ -364,11 +364,16 @@ class App(ctk.CTk):
         from .. import padbattery
 
         def alert(msg: str) -> None:
-            self.after(0, lambda: self.toast.show(msg, "warn", 6000))
-            if getattr(self, "tray", None):
-                self.tray.notify(msg, APP_NAME)
+            self.notify(msg)
         self.pad_watch = padbattery.Watcher(lambda: self.settings.get("pad_alerts"), alert)
         self.pad_watch.start()
+
+    def notify(self, msg: str, kind: str = "warn") -> bool:
+        """Powiadomienie: zawsze toast w aplikacji (z wątku w tle bezpiecznie przez kolejkę UI) + dymek Windows z zasobnika,
+        gdy ikona działa. Zwraca True, gdy poszło też do systemu."""
+        self.bg.call(lambda: self.toast.show(msg, kind, 6000))
+        tray = getattr(self, "tray", None)
+        return bool(tray and tray.notify(msg, APP_NAME))
 
     def _periodic_update(self) -> None:
         if self.update_state in ("idle", "uptodate", "error"):

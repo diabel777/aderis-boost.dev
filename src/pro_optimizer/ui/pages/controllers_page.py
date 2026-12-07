@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+from typing import Optional
 import tkinter as tk
 
 import customtkinter as ctk
@@ -21,6 +22,9 @@ def _slider(parent, var, lo=0, hi=100, width=240):
     s = ctk.CTkSlider(parent, from_=lo, to=hi, number_of_steps=hi - lo, variable=var, width=width,
                       progress_color=c.accent, button_color=c.accent, button_hover_color=c.accent_hover)
     return s
+
+
+from ..padview import PadView  # noqa: E402
 
 
 class Orb(tk.Canvas):
@@ -81,6 +85,8 @@ class ControllersPage(Page):
         w.label(top, "Podłączony pad", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 2))
         self.pad_msg = w.label(top, "Szukam padów…", "body", c.muted, wraplength=720)
         self.pad_msg.pack(fill="x", padx=22)
+        self.padview = PadView(top)
+        self.padview.pack(padx=22, pady=(6, 4))
         strip = ctk.CTkFrame(top, fg_color=theme.blend(c.card, "#FFFFFF", 0.05), corner_radius=12)
         strip.pack(fill="x", padx=22, pady=(8, 2))
         self.st_conn = w.label(strip, "●  Brak pada", "body", c.muted, "bold")
@@ -121,6 +127,11 @@ class ControllersPage(Page):
         self.al_low.set(f"{al['low']}%" if f"{al['low']}%" in ("10%", "15%", "20%", "30%") else ("wyłączone" if al["low"] == 0 else "15%"))
         self.al_low.pack(side="left", padx=8)
         w.switch(bc, "Powiadom, gdy pad jest naładowany", variable=self.al_full, command=self._save_alerts).pack(anchor="w", padx=22, pady=4)
+        tr = ctk.CTkFrame(bc, fg_color="transparent", height=1)
+        tr.pack(fill="x", padx=22, pady=(6, 2))
+        w.button(tr, "Wyślij testowe powiadomienie", self._test_notify, "ghost", height=34, width=240).pack(side="left")
+        self.notify_note = w.label(tr, "", "small", c.muted, wraplength=420)
+        self.notify_note.pack(side="left", padx=12)
         w.label(bc, "Czas pracy liczymy z tempa rozładowania w ostatnich minutach - im dłużej pad jest podłączony do aplikacji, tym dokładniejszy wynik.",
                 "small", c.muted, wraplength=700).pack(fill="x", padx=22, pady=(2, 16))
 
@@ -161,7 +172,7 @@ class ControllersPage(Page):
         self.modes = {v: k for k, v in gp.LIGHT_MODES.items()}
         mr = ctk.CTkFrame(cc, fg_color="transparent", height=1)
         mr.pack(fill="x", padx=22)
-        mm = w.option_menu(mr, list(self.modes), command=lambda v: (self.mode.set(self.modes[v]), self._preview_reset()), width=280)
+        mm = w.option_menu(mr, list(self.modes), command=lambda v: (self.mode.set(self.modes[v]), self._mode_boxes(), self._preview_reset()), width=320)
         mm.set(gp.LIGHT_MODES[self.mode.get()])
         mm.pack(side="left")
         sr = ctk.CTkFrame(cc, fg_color="transparent", height=1)
@@ -173,8 +184,35 @@ class ControllersPage(Page):
             r2.pack(fill="x", padx=22, pady=1)
             w.label(r2, lbl, "small", c.muted, width=80).pack(side="left")
             _slider(r2, var, 0, 255, 220).pack(side="left", padx=8)
-        w.label(cc, "„Przejście dwóch kolorów” używa koloru 1 i 2. „Kolor wg baterii”: czerwony → żółty → zielony, a przy niskim poziomie pad miga.",
-                "small", c.muted, wraplength=700).pack(fill="x", padx=22, pady=(2, 16))
+        # --- kilka kolorów naraz + własna animacja
+        self.palette = [list(x) for x in self.cfg["palette"]]
+        self.pal_style = tk.StringVar(value=self.cfg["palette_style"])
+        self.steps = [dict(x, c=list(x["c"])) for x in self.cfg["steps"]]
+        self.pal_box = ctk.CTkFrame(cc, fg_color=theme.blend(c.card, "#FFFFFF", 0.04), corner_radius=16)
+        w.label(self.pal_box, "Paleta - kilka kolorów w jednej animacji (kliknij kolor, aby go zmienić)", "body", c.text, "bold"
+                ).pack(fill="x", padx=14, pady=(12, 4))
+        self.pal_row = ctk.CTkFrame(self.pal_box, fg_color="transparent")
+        self.pal_row.pack(fill="x", padx=14, pady=4)
+        pst = ctk.CTkFrame(self.pal_box, fg_color="transparent")
+        pst.pack(fill="x", padx=14, pady=(2, 12))
+        self.styles = {v: k for k, v in gp.PALETTE_STYLES.items()}
+        sm = w.option_menu(pst, list(self.styles), command=lambda v: (self.pal_style.set(self.styles[v]), self._preview_reset()), width=220)
+        sm.set(gp.PALETTE_STYLES[self.pal_style.get()])
+        sm.pack(side="left")
+        w.label(pst, "Pasek pada jest jedną strefą światła - kolory z palety płyną jeden w drugi (podgląd na rysunku pokazuje je obok siebie).",
+                "small", c.muted, wraplength=420).pack(side="left", padx=10)
+        self.step_box = ctk.CTkFrame(cc, fg_color=theme.blend(c.card, "#FFFFFF", 0.04), corner_radius=16)
+        w.label(self.step_box, "Własna animacja - kroki (kolor, czas, płynnie lub skokowo; zapętlone)", "body", c.text, "bold"
+                ).pack(fill="x", padx=14, pady=(12, 4))
+        self.step_list = ctk.CTkFrame(self.step_box, fg_color="transparent")
+        self.step_list.pack(fill="x", padx=14)
+        w.button(self.step_box, "+ Dodaj krok", self._add_step, "ghost", height=32, width=140).pack(anchor="w", padx=14, pady=(6, 12))
+        self._render_pal()
+        self._render_steps()
+        self._after_modes = w.label(cc, "„Przejście dwóch kolorów” używa koloru 1 i 2. „Kolor wg baterii”: czerwony → żółty → zielony, a przy niskim poziomie pad miga.",
+                "small", c.muted, wraplength=700)
+        self._after_modes.pack(fill="x", padx=22, pady=(2, 16))
+        self._mode_boxes()
         for v in (*self.col, *self.col2, self.bright, self.speed):
             v.trace_add("write", lambda *_: self._preview_reset())
         self._t0 = __import__("time").time()
@@ -255,18 +293,139 @@ class ControllersPage(Page):
     def _preview_reset(self) -> None:
         self._t0 = __import__("time").time()
 
+    def _preview_cfg(self) -> dict:
+        return {"mode": self.mode.get(), "speed": self.speed.get(), "color": [v.get() for v in self.col],
+                "color2": [v.get() for v in self.col2], "palette": self.palette, "palette_style": self.pal_style.get(),
+                "steps": self.steps}
+
     def _preview_tick(self) -> None:
         """Podgląd koloru na żywo (także animacji) - działa tylko, gdy strona jest widoczna."""
         try:
             if self.app.current_page_id() == "controllers":
-                cfg = {"mode": self.mode.get(), "speed": self.speed.get(), "color": [v.get() for v in self.col],
-                       "color2": [v.get() for v in self.col2]}
+                cfg = self._preview_cfg()
                 rgb = gp.frame_color(cfg, __import__("time").time() - self._t0, self._batt_pct)
                 k = self.bright.get() / 100
-                self.orb.show([x * k for x in rgb])
+                rgb = [x * k for x in rgb]
+                self.orb.show(rgb)
+                segs = [[x * k for x in p] for p in self.palette] if cfg["mode"] == "palette" else None
+                self.padview.show(rgb, segs)
         except Exception:
             pass
         self.after(60, self._preview_tick)
+
+    # ---- edytory palety i kroków
+    def _mode_boxes(self) -> None:
+        self.pal_box.pack_forget()
+        self.step_box.pack_forget()
+        if self.mode.get() == "palette":
+            self.pal_box.pack(fill="x", padx=22, pady=(8, 4), before=self._after_modes)
+        elif self.mode.get() == "custom":
+            self.step_box.pack(fill="x", padx=22, pady=(8, 4), before=self._after_modes)
+
+    def _pick(self, rgb) -> Optional[list]:
+        from tkinter import colorchooser
+        res = colorchooser.askcolor(color="#%02X%02X%02X" % tuple(rgb), parent=self.winfo_toplevel(), title="Wybierz kolor")
+        if res and res[0]:
+            return [int(x) for x in res[0]]
+        return None
+
+    def _render_pal(self) -> None:
+        for ch in self.pal_row.winfo_children():
+            ch.destroy()
+        for i, col in enumerate(self.palette):
+            hx = "#%02X%02X%02X" % tuple(col)
+            f = ctk.CTkFrame(self.pal_row, fg_color="transparent")
+            f.pack(side="left", padx=3)
+            ctk.CTkButton(f, text="", width=40, height=40, corner_radius=20, fg_color=hx, hover_color=hx, border_width=2,
+                          border_color=c.border, command=lambda i=i: self._pal_edit(i)).pack()
+            if len(self.palette) > 2:
+                ctk.CTkButton(f, text="×", width=40, height=20, corner_radius=10, fg_color="transparent", hover_color=c.card_hover,
+                              text_color=c.muted, command=lambda i=i: self._pal_del(i)).pack(pady=(2, 0))
+        if len(self.palette) < gp.MAX_PALETTE:
+            ctk.CTkButton(self.pal_row, text="+", width=40, height=40, corner_radius=20, fg_color=c.card_hover, hover_color=c.border,
+                          text_color=c.text, command=self._pal_add).pack(side="left", padx=6, anchor="n")
+
+    def _pal_edit(self, i: int) -> None:
+        col = self._pick(self.palette[i])
+        if col:
+            self.palette[i] = col
+            self._render_pal()
+            self._preview_reset()
+
+    def _pal_del(self, i: int) -> None:
+        if len(self.palette) > 2:
+            self.palette.pop(i)
+            self._render_pal()
+            self._preview_reset()
+
+    def _pal_add(self) -> None:
+        col = self._pick(self.palette[-1])
+        if col and len(self.palette) < gp.MAX_PALETTE:
+            self.palette.append(col)
+            self._render_pal()
+            self._preview_reset()
+
+    def _render_steps(self) -> None:
+        for ch in self.step_list.winfo_children():
+            ch.destroy()
+        for i, st in enumerate(self.steps):
+            row = ctk.CTkFrame(self.step_list, fg_color="transparent")
+            row.pack(fill="x", pady=2)
+            w.label(row, f"{i + 1}.", "body", c.muted, width=26).pack(side="left")
+            hx = "#%02X%02X%02X" % tuple(st["c"])
+            ctk.CTkButton(row, text="", width=34, height=34, corner_radius=17, fg_color=hx, hover_color=hx, border_width=2,
+                          border_color=c.border, command=lambda i=i: self._step_color(i)).pack(side="left", padx=4)
+            ms = tk.IntVar(value=st["ms"])
+            lab = w.label(row, f"{st['ms']} ms", "small", c.text, width=64)
+
+            def chg(*_a, i=i, ms=ms, lab=lab):
+                self.steps[i]["ms"] = int(ms.get())
+                lab.configure(text=f"{int(ms.get())} ms")
+                self._preview_reset()
+            _slider(row, ms, 50, 5000, 180).pack(side="left", padx=6)
+            ms.trace_add("write", chg)
+            lab.pack(side="left")
+            fade = tk.BooleanVar(value=st["fade"])
+
+            def fch(*_a, i=i, fade=fade):
+                self.steps[i]["fade"] = bool(fade.get())
+                self._preview_reset()
+            sw = w.switch(row, "płynnie", variable=fade, command=fch)
+            sw.pack(side="left", padx=10)
+            if len(self.steps) > 2:
+                ctk.CTkButton(row, text="×", width=30, height=30, corner_radius=15, fg_color="transparent", hover_color=c.card_hover,
+                              text_color=c.muted, command=lambda i=i: self._step_del(i)).pack(side="left")
+        self._keep_refs = True
+
+    def _step_color(self, i: int) -> None:
+        col = self._pick(self.steps[i]["c"])
+        if col:
+            self.steps[i]["c"] = col
+            self._render_steps()
+            self._preview_reset()
+
+    def _step_del(self, i: int) -> None:
+        if len(self.steps) > 2:
+            self.steps.pop(i)
+            self._render_steps()
+            self._preview_reset()
+
+    def _add_step(self) -> None:
+        if len(self.steps) >= gp.MAX_STEPS:
+            self.app.toast.show(f"Maksymalnie {gp.MAX_STEPS} kroków.", "warn")
+            return
+        last = self.steps[-1]
+        self.steps.append({"c": list(last["c"]), "ms": 600, "fade": True})
+        self._render_steps()
+        self._step_color(len(self.steps) - 1)
+
+    def _test_notify(self) -> None:
+        sys_ok = self.app.notify("To jest test powiadomienia o baterii pada.", "info")
+        self.notify_note.configure(
+            text=("Wysłano do Windows i pokazano w aplikacji. Jeśli dymka systemowego nie widzisz, sprawdź w Windows: Ustawienia → System → "
+                  "Powiadomienia (wyłącz „Nie przeszkadzać” / Asystenta skupienia)." if sys_ok else
+                  "Pokazano w aplikacji. Powiadomienia systemowe działają tylko w zainstalowanej wersji z ikoną przy zegarze "
+                  "(Ustawienia → „Działaj w tle”)."))
 
     def _set_color(self, rgb) -> None:
         for v, x in zip(self.col, rgb):
@@ -281,6 +440,7 @@ class ControllersPage(Page):
             "headphone": self.hp.get(), "speaker": self.sp.get(), "mic": self.mc.get(), "mic_led": self.led.get(),
             "keep": self.keep.get(), "auto_triggers": self.auto_trig.get(),
             "mode": self.mode.get(), "speed": self.speed.get(), "color2": [v.get() for v in self.col2],
+            "palette": self.palette, "palette_style": self.pal_style.get(), "steps": self.steps,
         }
         return gp.sanitize(cfg)
 
@@ -296,6 +456,7 @@ class ControllersPage(Page):
             self.batt.configure(text="")
             self.batt_bar.set(0)
             self.st_conn.configure(text="●  Brak pada", text_color=c.muted)
+            self.padview.show(conn=False, pct=None, name="")
             return
         names = [f"{p.name} ({'Bluetooth' if p.bluetooth else 'USB'})" for p in self.pads]
         self.pad_menu.configure(values=names)
@@ -303,6 +464,7 @@ class ControllersPage(Page):
         self.pad_msg.configure(text=f"Znaleziono: {len(self.pads)}")
         p0 = self.pads[0]
         self.st_conn.configure(text=f"●  {p0.name}  •  {'Bluetooth' if p0.bluetooth else 'USB'}", text_color=c.success)
+        self.padview.show(conn=True, name=f"{p0.name}  •  {'Bluetooth' if p0.bluetooth else 'USB'}")
         self.update_battery()
 
     def update_battery(self) -> None:
@@ -322,6 +484,11 @@ class ControllersPage(Page):
             col = c.danger if b["percent"] <= 15 and b["state"] == "discharging" else (c.success if b["state"] != "discharging" else c.text)
             self.batt.configure(text=f"{b['percent']}%  ({state})", text_color=col)
             self._batt_pct = b["percent"]
+            watch = getattr(self.app, "pad_watch", None)
+            if watch:
+                watch.feed(b["percent"], b["state"])
+            self.padview.show(pct=b["percent"], charging=b["state"] != "discharging", conn=True,
+                              name=(self._current_quiet().name if self._current_quiet() else None))
             self.batt_bar.configure(progress_color=col if col != c.text else gp_color(b["percent"]))
             self.batt_bar.set(b["percent"] / 100)
         self.app.bg.run(work, done)
