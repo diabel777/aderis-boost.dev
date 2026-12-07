@@ -1,36 +1,204 @@
-"""Rysunek pada (Canvas) wzorowany na DualSense: korpus, touchpad z paskiem świetlnym po bokach (kolor na żywo),
-5 białych diod gracza pod touchpadem (wskaźnik baterii), przyciski, drążki, bateria i stan połączenia."""
+"""Rysunek pada (Canvas + obraz z Pillow): DualSense z wygładzonym korpusem, cieniem, touchpadem, paskiem świetlnym po bokach
+touchpada (kolor na żywo, z poświatą), 5 białymi diodami gracza (bateria), drążkami i przyciskami. Korpus jest renderowany raz
+(w 3-krotnej rozdzielczości dla gładkich krawędzi), a na żywo dokładany jest tylko pasek, poświata i diody."""
 from __future__ import annotations
 
+import math
 import tkinter as tk
 
-from . import theme
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageTk
+
 from .theme import c
 
-# połowa obrysu (lewa strona; x względem środka, y od góry rysunku) - lustrzane odbicie daje prawą
-_HALF = [(-70, 30), (-150, 24), (-196, 34), (-236, 74), (-258, 140), (-262, 204), (-246, 246), (-214, 262),
-         (-182, 246), (-156, 206), (-128, 176), (-92, 168)]
+DW, DH = 1180, 720            # współrzędne projektu (środek x = 590)
+CX = DW / 2
+SS = 3                         # supersampling
+
+_HALF = [(0, 118), (-120, 104), (-250, 92), (-340, 92), (-410, 112), (-455, 160), (-488, 250), (-512, 360), (-520, 470),
+         (-505, 570), (-455, 628), (-390, 640), (-330, 612), (-290, 540), (-258, 462), (-215, 410), (-150, 388), (-70, 382), (0, 380)]
 
 
-def _hex(rgb) -> str:
-    return "#%02X%02X%02X" % tuple(max(0, min(255, int(x))) for x in rgb)
+def _hex_rgb(h: str) -> tuple[int, int, int]:
+    h = h.lstrip("#")
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
 
 
-def _mid(a, b, t):
-    return [x + (y - x) * t for x, y in zip(a, b)]
+def _catmull(pts, n=14):
+    out = []
+    m = len(pts)
+    for i in range(m):
+        p0, p1, p2, p3 = pts[(i - 1) % m], pts[i], pts[(i + 1) % m], pts[(i + 2) % m]
+        for k in range(n):
+            t = k / n
+            t2, t3 = t * t, t * t * t
+            out.append(tuple(0.5 * ((2 * p1[j]) + (-p0[j] + p2[j]) * t + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t2
+                                    + (-p0[j] + 3 * p1[j] - 3 * p2[j] + p3[j]) * t3) for j in (0, 1)))
+    return out
+
+
+def _silhouette():
+    left = [(CX + x, y) for x, y in _HALF]
+    right = [(CX - x, y) for x, y in reversed(_HALF[1:-1])]
+    return _catmull(left + right)
+
+
+def _vgrad(w, h, top, bottom):
+    g = Image.new("RGB", (1, h))
+    px = g.load()
+    for y in range(h):
+        t = y / max(1, h - 1)
+        px[0, y] = tuple(round(a + (b - a) * t) for a, b in zip(top, bottom))
+    return g.resize((w, h))
+
+
+class _Art:
+    """Gotowe warstwy (cache) w rozmiarze docelowym."""
+    cache: dict = {}
+
+    def __init__(self, W: int):
+        self.W = W
+        self.k = W / DW
+        self.H = round(DH * self.k)
+        s = self.k * SS
+        big = (round(DW * s), round(DH * s))
+        sc = lambda pts: [(x * s, y * s) for x, y in pts]
+        sil = sc(_silhouette())
+
+        mask = Image.new("L", big, 0)
+        ImageDraw.Draw(mask).polygon(sil, fill=255)
+
+        # korpus: pionowy gradient + jaśniejsza górna krawędź + ciemniejszy dół
+        body = _vgrad(*big, (44, 46, 54), (20, 21, 26))
+        # kształt przycisków i ramion zbudujemy na warstwie "detail"
+        det = Image.new("RGBA", big, (0, 0, 0, 0))
+        d = ImageDraw.Draw(det)
+
+        def rr(x0, y0, x1, y1, r, fill, outline=None, w=0):
+            d.rounded_rectangle([x0 * s, y0 * s, x1 * s, y1 * s], radius=r * s, fill=fill, outline=outline, width=round(w * s))
+
+        # ramiona L1/R1 (za korpusem, wystają ponad górną krawędź)
+        sh = Image.new("RGBA", big, (0, 0, 0, 0))
+        dsh = ImageDraw.Draw(sh)
+        for sx in (-1, 1):
+            x0, x1 = sorted((CX + sx * 255, CX + sx * 440))
+            dsh.rounded_rectangle([x0 * s, 58 * s, x1 * s, 112 * s], radius=22 * s, fill=(38, 40, 47, 255), outline=(78, 82, 94, 255), width=round(3 * s))
+        # touchpad
+        rr(CX - 205, 140, CX + 205, 312, 46, (30, 32, 38, 255), (66, 70, 82, 255), 3)
+        rr(CX - 198, 147, CX + 198, 160, 6, (40, 42, 50, 255))                 # delikatny połysk górny
+        # przyciski Create / Options
+        for sx in (-1, 1):
+            rr(CX + sx * 290 - 11, 176, CX + sx * 290 + 11, 238, 11, (24, 25, 30, 255), (70, 74, 86, 255), 2)
+        # przycisk PS i otwory głośnika
+        d.ellipse([(CX - 26) * s, (456 - 26) * s, (CX + 26) * s, (456 + 26) * s], fill=(18, 19, 23, 255), outline=(78, 82, 94, 255), width=round(3 * s))
+        for r_ in range(2):
+            for c_ in range(7):
+                x, y = CX - 36 + c_ * 12, 520 + r_ * 12
+                d.ellipse([(x - 3) * s, (y - 3) * s, (x + 3) * s, (y + 3) * s], fill=(14, 15, 18, 255))
+        # D-pad
+        dx, dy = CX - 318, 262
+        for ax0, ay0, ax1, ay1 in ((-20, -62, 20, 62), (-62, -20, 62, 20)):
+            rr(dx + ax0, dy + ay0, dx + ax1, dy + ay1, 12, (22, 23, 28, 255), (76, 80, 92, 255), 3)
+        d.ellipse([(dx - 12) * s, (dy - 12) * s, (dx + 12) * s, (dy + 12) * s], fill=(34, 36, 43, 255))
+        for ox, oy, rot in ((0, -42, 0), (0, 42, 180), (-42, 0, 90), (42, 0, 270)):
+            a = math.radians(rot)
+            tri = [(0, -9), (-9, 6), (9, 6)]
+            pts = [((dx + ox + x * math.cos(a) - y * math.sin(a)) * s, (dy + oy + x * math.sin(a) + y * math.cos(a)) * s) for x, y in tri]
+            d.polygon(pts, fill=(150, 154, 168, 255))
+        # przyciski akcji
+        fx, fy = CX + 318, 262
+        for ox, oy, kind, col in ((0, -60, "tri", (63, 208, 181)), (60, 0, "cir", (255, 111, 125)), (0, 60, "x", (110, 168, 255)), (-60, 0, "sq", (224, 155, 255))):
+            x, y = fx + ox, fy + oy
+            d.ellipse([(x - 30) * s, (y - 30) * s, (x + 30) * s, (y + 30) * s], fill=(22, 23, 28, 255), outline=(76, 80, 92, 255), width=round(3 * s))
+            lw = round(5 * s)
+            if kind == "tri":
+                d.line([((x) * s, (y - 14) * s), ((x - 14) * s, (y + 10) * s), ((x + 14) * s, (y + 10) * s), (x * s, (y - 14) * s)], fill=col + (255,), width=lw, joint="curve")
+            elif kind == "cir":
+                d.ellipse([(x - 13) * s, (y - 13) * s, (x + 13) * s, (y + 13) * s], outline=col + (255,), width=lw)
+            elif kind == "x":
+                d.line([((x - 12) * s, (y - 12) * s), ((x + 12) * s, (y + 12) * s)], fill=col + (255,), width=lw)
+                d.line([((x - 12) * s, (y + 12) * s), ((x + 12) * s, (y - 12) * s)], fill=col + (255,), width=lw)
+            else:
+                d.rectangle([(x - 12) * s, (y - 12) * s, (x + 12) * s, (y + 12) * s], outline=col + (255,), width=lw)
+        # drążki
+        for sx in (-150, 150):
+            x, y = CX + sx, 488
+            d.ellipse([(x - 80) * s, (y - 80) * s, (x + 80) * s, (y + 80) * s], fill=(14, 15, 18, 255), outline=(74, 78, 90, 255), width=round(4 * s))
+            d.ellipse([(x - 62) * s, (y - 62) * s, (x + 62) * s, (y + 62) * s], fill=(36, 38, 45, 255), outline=(60, 63, 74, 255), width=round(3 * s))
+            d.ellipse([(x - 40) * s, (y - 40) * s, (x + 40) * s, (y + 40) * s], fill=(26, 27, 33, 255), outline=(50, 53, 62, 255), width=round(3 * s))
+            for a in range(0, 360, 20):                                           # żłobienia nakładki
+                ax = math.radians(a)
+                d.line([((x + 46 * math.cos(ax)) * s, (y + 46 * math.sin(ax)) * s), ((x + 58 * math.cos(ax)) * s, (y + 58 * math.sin(ax)) * s)],
+                       fill=(50, 53, 62, 255), width=round(2 * s))
+
+        # górna jasna krawędź korpusu (efekt oświetlenia): maska krawędzi * gradient pionowy
+        edge = ImageChops.subtract(mask, mask.filter(ImageFilter.MinFilter(round(7 * s) | 1)))
+        topmask = _vgrad(*big, (255, 255, 255), (30, 30, 30)).convert("L")
+        edge = ImageChops.multiply(edge, topmask)
+        rim = Image.new("RGB", big, (118, 124, 142))
+
+        out = Image.new("RGBA", big, (0, 0, 0, 0))
+        out.paste(sh, (0, 0), sh)                                                  # ramiona pod korpusem
+        out.paste(body, (0, 0), mask)
+        out.paste(rim, (0, 0), edge)
+        out.alpha_composite(det)
+        self.body = out.resize((round(DW * self.k), self.H), Image.LANCZOS)
+
+        # cień pod padem
+        sm = Image.new("L", (DW, DH), 0)
+        ImageDraw.Draw(sm).polygon([(x, y + 18) for x, y in _silhouette()], fill=170)
+        sm = sm.resize(self.body.size, Image.LANCZOS).filter(ImageFilter.GaussianBlur(14 * self.k * 2))
+        self.shadow = sm
+
+        # maski paska świetlnego: dwie belki wzdłuż bocznych krawędzi touchpada
+        core = Image.new("L", big, 0)
+        dc = ImageDraw.Draw(core)
+        for sx in (-1, 1):
+            line = [(CX + sx * x, y) for x, y in ((226, 150), (238, 190), (240, 232), (234, 275), (222, 308))]
+            sp = _catmull(line + [(CX + sx * 214, 330)], 8)[:-6]
+            dc.line([(x * s, y * s) for x, y in line], fill=255, width=round(13 * s), joint="curve")
+            for x, y in (line[0], line[-1]):
+                dc.ellipse([(x - 6.5) * s, (y - 6.5) * s, (x + 6.5) * s, (y + 6.5) * s], fill=255)
+        self.core = core.resize(self.body.size, Image.LANCZOS)
+        self.glow = core.resize(self.body.size, Image.LANCZOS).filter(ImageFilter.GaussianBlur(10 * self.k * 2))
+        halo = Image.new("L", (DW, DH), 0)
+        ImageDraw.Draw(halo).ellipse([CX - 340, 130, CX + 340, 600], fill=255)
+        self.halo = halo.resize(self.body.size, Image.LANCZOS).filter(ImageFilter.GaussianBlur(60 * self.k * 2))
+        # gotowe maski i warstwy statyczne - klatka na żywo ma tylko kilka szybkich wklejeń
+        self.halo30 = self.halo.point(lambda v: int(v * 0.30))
+        self.glow85 = self.glow.point(lambda v: int(v * 0.85))
+        self.core_hi = self.core.filter(ImageFilter.MinFilter(5)).point(lambda v: int(v * 0.35))
+        self.white = Image.new("RGB", self.body.size, (255, 255, 255))
+        self.black = Image.new("RGB", self.body.size, (0, 0, 0))
+        self.shadow55 = self.shadow.point(lambda v: int(v * 0.55))
+        self.body_rgb = self.body.convert("RGB")
+        self.body_a = self.body.split()[3]
+        self.body_a_off = self.body_a.point(lambda v: int(v * 0.55))
+        # diody gracza: pozycje (po przeskalowaniu)
+        self.leds = [((CX - 80 + i * 40) * self.k, 346 * self.k) for i in range(5)]
+        self.led_r = max(3, 8 * self.k)
+
+    @classmethod
+    def get(cls, W: int) -> "_Art":
+        if W not in cls.cache:
+            cls.cache[W] = cls(W)
+        return cls.cache[W]
 
 
 class PadView(tk.Canvas):
-    def __init__(self, master, width: int = 560, height: int = 320):
-        super().__init__(master, width=width, height=height, bg=c.card, highlightthickness=0)
-        self.W, self.H = width, height
+    def __init__(self, master, width: int = 560, height: int = 0):
+        self.art = _Art.get(width)
+        self.W, self.H = width, self.art.H + 52
+        super().__init__(master, width=self.W, height=self.H, bg=c.card, highlightthickness=0)
         self.state = {"rgb": (0, 0, 0), "segs": None, "pct": None, "conn": False, "name": "", "charging": False, "leds": None}
+        self._img = None
+        self._last = None
+        self._bg = _hex_rgb(c.card)
         self.show()
 
     def show(self, rgb=None, segs="keep", pct="keep", conn=None, name=None, charging=None, leds="keep") -> None:
         st = self.state
         if rgb is not None:
-            st["rgb"] = rgb
+            st["rgb"] = tuple(max(0, min(255, int(x))) for x in rgb)
         if segs != "keep":
             st["segs"] = segs
         if pct != "keep":
@@ -45,116 +213,62 @@ class PadView(tk.Canvas):
             st["leds"] = leds
         self._draw()
 
-    # ------------------------------------------------------------------ rysowanie
-    def _poly(self, pts, **kw):
-        flat = [v for p in pts for v in p]
-        return self.create_polygon(flat, smooth=True, splinesteps=20, **kw)
+    def _frame(self) -> Image.Image:
+        a, st = self.art, self.state
+        on = st["conn"]
+        rgb = st["rgb"] if on else (0, 0, 0)
+        glowing = on and sum(rgb) > 25
+        img = Image.new("RGB", a.body.size, self._bg)
+        if glowing:                                                                 # poświata za padem
+            img.paste(Image.new("RGB", img.size, rgb), (0, 0), a.halo30)
+        img.paste(a.black, (0, 0), a.shadow55)
+        img.paste(a.body_rgb, (0, 0), a.body_a if on else a.body_a_off)
+        segs = st["segs"]
+        if on and segs and len(segs) >= 2:
+            col = Image.new("RGB", (1, a.body.size[1]))
+            px = col.load()
+            top, bot = int(150 * a.k), int(320 * a.k)
+            for y in range(top, bot + 1):
+                f = (y - top) / max(1, bot - top) * (len(segs) - 1)
+                i = min(len(segs) - 2, int(f))
+                u = f - i
+                px[0, y] = tuple(max(0, min(255, round(p + (q - p) * u))) for p, q in zip(segs[i], segs[i + 1]))
+            src = col.resize(a.body.size)
+        else:
+            src = Image.new("RGB", a.body.size, rgb if on else (52, 55, 64))
+        if glowing:
+            img.paste(src, (0, 0), a.glow85)
+        img.paste(src, (0, 0), a.core)
+        if glowing:
+            img.paste(a.white, (0, 0), a.core_hi)                                   # jasny środek belki = "świeci"
+        dr = ImageDraw.Draw(img)
+        mask = st["leds"]
+        for i, (x, y) in enumerate(a.leds):
+            lit = bool(on and mask is not None and mask & (1 << i))
+            r = a.led_r
+            if lit:
+                dr.ellipse([x - r * 1.9, y - r * 1.9, x + r * 1.9, y + r * 1.9], fill=(70, 78, 100))
+                dr.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255))
+            else:
+                dr.ellipse([x - r, y - r, x + r, y + r], fill=(52, 55, 64), outline=(40, 42, 50))
+        return img
 
     def _draw(self) -> None:
+        st = self.state
+        sig = (tuple(st["rgb"]), tuple(map(tuple, st["segs"])) if st["segs"] else None, st["pct"], st["conn"], st["name"],
+               st["charging"], st["leds"])
+        if sig == self._last:
+            return                                     # nic się nie zmieniło - nie przerysowujemy (oszczędność CPU)
+        self._last = sig
         self.delete("all")
-        st, W = self.state, self.W
+        img = self._frame()
+        self._img = ImageTk.PhotoImage(img)
+        self.create_image(self.W / 2, 4, image=self._img, anchor="n")
         on = st["conn"]
-        cx = W / 2
-        rgb = list(st["rgb"]) if on else [0, 0, 0]
-        glow_on = on and sum(rgb) > 30
-
-        body = "#24262c" if on else "#2a2c32"
-        rim = "#4a4d57" if on else "#3a3c43"
-        panel = "#33363e" if on else "#30323a"
-
-        # poświata koloru paska na tle (kilka warstw, każda bliżej tła)
-        if glow_on:
-            for i in range(8, 0, -1):
-                k = min(0.4, 0.04 * (9 - i))
-                col = theme.blend(c.card, _hex(rgb), k)
-                r = 36 + i * 13
-                self.create_oval(cx - r * 1.6, 110 - r * 0.55, cx + r * 1.6, 110 + r * 0.55, fill=col, outline="")
-
-        # korpus
-        pts = [(cx + x, y) for x, y in _HALF] + [(cx - x, y) for x, y in reversed(_HALF)]
-        self._poly([(x + 2, y + 5) for x, y in pts], fill=theme.blend(c.card, "#000000", 0.5), outline="")   # cień
-        self._poly(pts, fill=body, outline=rim, width=2)
-        # górna krawędź (ramiona L1 / R1)
-        for sx in (-1, 1):
-            x0 = cx + sx * 150
-            self.create_rectangle(x0 - 44, 14, x0 + 44, 28, fill=panel, outline=rim, width=1)
-
-        # touchpad
-        tp = [(cx - 100, 40), (cx + 100, 40), (cx + 112, 70), (cx + 100, 118), (cx - 100, 118), (cx - 112, 70)]
-        self._poly(tp, fill=panel, outline=rim, width=1)
-
-        # pasek świetlny: dwie łukowate belki po bokach touchpada (kolor na żywo albo paleta rozłożona wzdłuż)
-        self._lightbar(cx, rgb, st["segs"], on)
-
-        # 5 diod gracza pod touchpadem
-        mask = st["leds"]
-        for i in range(5):
-            x = cx - 36 + i * 18
-            lit = bool(mask is not None and mask & (1 << i)) if on else False
-            self.create_oval(x - 4, 126, x + 4, 134, fill="#FFFFFF" if lit else "#4b4e58", outline="#c8cbd6" if lit else "#3d4048")
-            if lit:
-                self.create_oval(x - 8, 122, x + 8, 138, outline="#6f7690")
-
-        # przyciski systemowe
-        self.create_oval(cx - 9, 164, cx + 9, 182, fill="#17181c", outline=rim)                       # PS
-        self.create_text(cx, 173, text="PS", fill="#9aa0b4", font=("Segoe UI", 7, "bold"))
-        for sx in (-1, 1):
-            self.create_rectangle(cx + sx * 128 - 7, 52, cx + sx * 128 + 7, 76, fill="#17181c", outline=rim)   # Create/Options
-        # głośniczek
-        for r_ in range(3):
-            for c_ in range(5):
-                self.create_oval(cx - 16 + c_ * 8, 190 + r_ * 6, cx - 13 + c_ * 8, 193 + r_ * 6, fill="#17181c", outline="")
-
-        # D-pad
-        dx, dy = cx - 150, 86
-        for x0, y0, x1, y1 in ((-8, -26, 8, 26), (-26, -8, 26, 8)):
-            self.create_rectangle(dx + x0, dy + y0, dx + x1, dy + y1, fill="#14151a", outline=rim)
-        self.create_rectangle(dx - 7, dy - 7, dx + 7, dy + 7, fill="#14151a", outline="")
-        # przyciski akcji z symbolami
-        fx, fy = cx + 150, 86
-        for ox, oy, sym, col in ((0, -26, "△", "#3FD0B5"), (26, 0, "○", "#FF6F7D"), (0, 26, "✕", "#6EA8FF"), (-26, 0, "□", "#E09BFF")):
-            self.create_oval(fx + ox - 14, fy + oy - 14, fx + ox + 14, fy + oy + 14, fill="#14151a", outline=rim)
-            self.create_text(fx + ox, fy + oy, text=sym, fill=col, font=("Segoe UI Symbol", 12, "bold"))
-        # drążki
-        for sx in (-62, 62):
-            x0, y0 = cx + sx, 168
-            self.create_oval(x0 - 34, y0 - 34, x0 + 34, y0 + 34, fill="#1a1b20", outline=rim, width=2)
-            self.create_oval(x0 - 24, y0 - 24, x0 + 24, y0 + 24, fill="#2b2d34", outline="#555966")
-            self.create_oval(x0 - 12, y0 - 12, x0 + 12, y0 + 12, fill="#23252b", outline="#3c3f48")
-
-        # podpis i bateria
-        txt = c.text if on else c.muted
         name = st["name"] or ("Brak pada - podłącz kablem lub Bluetooth" if not on else "Pad")
-        self.create_text(cx, 292, text=name, fill=txt, font=("Segoe UI", 10, "bold"))
-        pct = st["pct"]
-        if on and pct is not None:
-            self._battery(W - 100, 4, pct, st["charging"])
-
-    def _lightbar(self, cx, rgb, segs, on) -> None:
-        for sx in (-1, 1):
-            xs = [cx + sx * 104, cx + sx * 113, cx + sx * 107, cx + sx * 96]     # łuk wzdłuż skosu touchpada
-            ys = [42, 70, 100, 120]
-            n = 16
-            for i in range(n):
-                f0, f1 = i / n, (i + 1) / n
-                x0, y0 = self._curve(xs, ys, f0)
-                x1, y1 = self._curve(xs, ys, f1)
-                if on and segs:
-                    pos = f0 * (len(segs) - 1)
-                    a, b = segs[int(pos)], segs[min(len(segs) - 1, int(pos) + 1)]
-                    col = _mid(a, b, pos - int(pos))
-                else:
-                    col = rgb if on else [58, 60, 68]
-                if on and sum(col) > 30:
-                    self.create_line(x0, y0, x1, y1, fill=_hex(_mid([36, 38, 44], col, 0.35)), width=13, capstyle="round")
-                self.create_line(x0, y0, x1, y1, fill=_hex(col), width=5, capstyle="round")
-
-    @staticmethod
-    def _curve(xs, ys, f):
-        n = len(xs) - 1
-        i = min(n - 1, int(f * n))
-        u = f * n - i
-        return xs[i] + (xs[i + 1] - xs[i]) * u, ys[i] + (ys[i + 1] - ys[i]) * u
+        self.create_text(self.W / 2, self.H - 10, text=name, fill=c.text if on else c.muted, font=("Segoe UI", 10, "bold"), anchor="s")
+        if on and st["pct"] is not None:
+            self._battery(self.W - 100, 6, st["pct"], st["charging"])
 
     def _battery(self, x, y, pct, charging) -> None:
         col = c.danger if pct <= 15 and not charging else (c.success if pct > 40 or charging else "#FFB020")
