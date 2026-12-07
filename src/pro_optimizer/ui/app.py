@@ -84,6 +84,7 @@ class App(ctk.CTk):
 
         self.after(400, self._style_window)
         self.after(1800, self._startup_tasks)
+        self.after(2500, self._prebuild_pages)
         self._setup_background()
 
     # ------------------------------------------------------------------ okno
@@ -124,6 +125,7 @@ class App(ctk.CTk):
         self.toast.configure(fg_color=c.card)
         self.toast.lbl.configure(text_color=c.text)
         self.show_page(page)
+        self.after(1200, self._prebuild_pages)
 
     def report_callback_exception(self, exc, val, tb):  # błąd w callbacku nie może zabić aplikacji
         if isinstance(val, tk.TclError):             # np. odświeżanie strony, którą właśnie przeładowano (zmiana motywu)
@@ -274,6 +276,39 @@ class App(ctk.CTk):
         if prev is not None and prev != pid:
             anim.slide_in(page)
         page.on_show()
+
+    def _prebuild_pages(self) -> None:
+        """Buduje pozostałe strony po cichu, po jednej na raz, gdy użytkownik nic nie robi - dzięki temu pierwsze wejście na
+        stronę jest natychmiastowe (budowa Gier trwała ponad 2 s). Strona ląduje pod spodem i nie miga."""
+        if getattr(self, "_quitting", False):
+            return
+        order = ["games", "speed", "controllers", "cleaner", "system", "fan", "automation", "settings", "backups", "cloud",
+                 "disk", "diagnostics", "antivirus", "drivers", "downloads", "assistant"]
+        todo = [p for p in order if p not in self._pages and p not in getattr(self, '_pb_failed', set()) and any(d[0] == p for d in self.page_defs)]
+        if not todo:
+            return
+        try:
+            x, y = self.winfo_pointerxy()
+            moved = (x, y) != getattr(self, "_pb_ptr", (x, y))
+            self._pb_ptr = (x, y)
+        except Exception:
+            moved = False
+        if moved and getattr(self, "_pb_wait", 0) < 3:         # człowiek właśnie rusza myszką - chwilę poczekaj
+            self._pb_wait = getattr(self, "_pb_wait", 0) + 1
+            self.after(700, self._prebuild_pages)
+            return
+        self._pb_wait = 0
+        pid = todo[0]
+        try:
+            cls = next(cl for p, _t, cl in self.page_defs if p == pid)
+            page = cls(self.container, self)
+            page.place(x=0, y=0, relwidth=1, relheight=1)
+            page.lower()
+            self._pages[pid] = page
+        except Exception:
+            log.warning("Wstępne budowanie strony %s nie powiodło się", pid, exc_info=True)
+            self._pb_failed = getattr(self, '_pb_failed', set()) | {pid}
+        self.after(350, self._prebuild_pages)
 
     def current_page_id(self) -> Optional[str]:
         return self._current

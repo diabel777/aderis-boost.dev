@@ -98,3 +98,31 @@ def to_text(p: dict) -> str:
     lines += [f"  {n}: {v}" for n, v, _ in p["game_rows"]]
     lines += ["", "Wskazówki:"] + [f"  - {n}" for n in p["notes"]]
     return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------------- wykrywanie
+_WHEEL_VENDORS = {0x044F: "Thrustmaster", 0x0EB7: "Fanatec", 0x346E: "MOZA", 0x11FF: "PXN", 0x0483: "Simagic/inna"}
+_WHEEL_WORDS = ("wheel", "g29", "g920", "g923", "g27", "g25", "driving force", "t300", "t150", "tx", "t248", "t-gt", "ts-xw", "csl", "podium")
+
+
+def detect_wheels() -> list[str]:
+    """Nazwy podłączonych kierownic (HID, tylko odczyt listy urządzeń - bez sterowników). Pusta lista = nic nie znaleziono."""
+    try:
+        import hid  # type: ignore
+    except Exception:
+        return []
+    names: list[str] = []
+    try:
+        for d in hid.enumerate(0, 0):
+            if d.get("usage_page") != 1 or d.get("usage") not in (4, 5):
+                continue
+            vid = d.get("vendor_id")
+            prod = str(d.get("product_string") or "").strip()
+            low = prod.lower()
+            if vid in _WHEEL_VENDORS or (vid == 0x046D and any(k in low for k in _WHEEL_WORDS)) or any(k in low for k in ("wheel",)):
+                label = prod or _WHEEL_VENDORS.get(vid, "Kierownica")
+                if label not in names:
+                    names.append(label)
+    except Exception:
+        pass
+    return names

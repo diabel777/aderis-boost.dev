@@ -38,7 +38,7 @@ DEFAULTS: dict[str, Any] = {
     "keep": True, "auto_triggers": True,
     "mode": "static", "speed": 40, "color2": [0, 200, 255],
     "palette": [[255, 40, 40], [255, 200, 0], [40, 255, 90], [0, 160, 255], [160, 70, 255]],
-    "palette_style": "fade",
+    "palette_style": "fade", "player_leds": False,
     "steps": [{"c": [255, 40, 40], "ms": 600, "fade": True}, {"c": [0, 160, 255], "ms": 600, "fade": True}],
 }
 
@@ -47,7 +47,7 @@ MAX_PALETTE, MAX_STEPS = 8, 16
 
 LIGHT_MODES = {
     "static": "Jeden kolor",
-    "rainbow": "Tęcza (RGB)",
+    "rainbow": "Tęcza - płynnie wszystkie kolory (RGB)",
     "breathe": "Oddychanie",
     "pulse2": "Przejście dwóch kolorów",
     "battery": "Kolor wg baterii",
@@ -82,6 +82,7 @@ def sanitize(cfg: Optional[dict]) -> dict:
     c2 = src.get("color2")
     if isinstance(c2, (list, tuple)) and len(c2) == 3:
         out["color2"] = [clamp(x, 0, 255, 0) for x in c2]
+    out["player_leds"] = bool(src.get("player_leds", False))
     out["palette"] = _clean_palette(src.get("palette"))
     out["palette_style"] = src.get("palette_style") if src.get("palette_style") in PALETTE_STYLES else "fade"
     out["steps"] = _clean_steps(src.get("steps"))
@@ -202,6 +203,20 @@ def frame_color(cfg: dict, t: float, battery_pct: Optional[int] = None) -> list[
     return list(col)
 
 
+_PLAYER_MASKS = [0x00, 0x04, 0x0A, 0x0E, 0x1B, 0x1F]       # 0..5 diod świecących symetrycznie od środka
+
+
+def player_mask(pct: int, charging: bool = False, t: float = 0.0) -> int:
+    """5 białych diod pod touchpadem DualSense jako wskaźnik baterii: 1 dioda = do 20%, 5 diod = pełna.
+    Podczas ładowania ostatnia (następna) dioda pulsuje."""
+    n = max(1, min(5, -(-int(pct) // 20)))
+    if charging and pct < 100:
+        if int(t * 2) % 2 == 0:
+            return _PLAYER_MASKS[min(5, n)]
+        return _PLAYER_MASKS[max(1, n - 1)]
+    return _PLAYER_MASKS[n]
+
+
 def _crc_bt(payload: bytes) -> bytes:
     """Bluetooth: CRC32 liczone z bajtem 0xA2 na początku, zapisane little-endian na końcu raportu."""
     return zlib.crc32(b"\xa2" + payload).to_bytes(4, "little")
@@ -239,6 +254,9 @@ def build_dualsense(cfg: dict, bluetooth: bool = False, seq: int = 0, mode: str 
     c[0] = f0
     # valid_flag1: 0 dioda mikrofonu, 2 pasek świetlny
     c[1] = 0b00000101
+    if cfg.get("_player") is not None:
+        c[1] |= 0b00010000      # valid_flag1 bit 4: sterowanie diodami gracza
+        c[43] = int(cfg["_player"]) & 0x1F
     c[2] = _scale255(cfg["rumble_right"])
     c[3] = _scale255(cfg["rumble_left"])
     c[4] = _scale255(cfg["headphone"])
@@ -336,19 +354,25 @@ def detect() -> list[Pad]:
     return pads
 
 
-def apply(pad: Pad, cfg: dict, seq: int = 0, rumble: bool = False, mode: str = "") -> tuple[bool, str]:
+def apply(pad: Pad, cfg: dict, seq: int = 0, rumble: bool = False, mode: str = "", dev=None) -> tuple[bool, str]:
+    """dev - otwarte wcześniej urządzenie HID (animacje: otwieranie i zamykanie przy każdej klatce było powodem szarpania)."""
     hid = _hid()
     if not hid:
         return False, "Brak biblioteki HID - zainstaluj wersję aplikacji z obsługą padów."
     mode = mode or ("rumble" if rumble else "apply")
     trig = cfg.get("_trig") if isinstance(cfg, dict) else None
+    keep_extra = {k: v for k, v in cfg.items() if isinstance(k, str) and k.startswith("_")} if isinstance(cfg, dict) else {}
     cfg = sanitize(cfg)
     if trig:
         cfg["_trig"] = trig
+    cfg.update(keep_extra)
     if mode != "rumble" and not rumble:     # zwykłe zastosowanie nie ma wibrować - wibracje tylko w teście
         cfg = dict(cfg, rumble_left=0, rumble_right=0)
     report = (build_dualsense(cfg, pad.bluetooth, seq, mode) if pad.is_dualsense else build_dualshock4(cfg, pad.bluetooth, mode))
     try:
+        if dev is not None:
+            n = dev.write(report)
+            return (n > 0), ("Zastosowano." if n > 0 else "Pad nie przyjął ustawień.")
         dev = hid.device()
         dev.open_path(pad.path)
         try:
@@ -423,31 +447,72 @@ class Keeper:
 
     def _run(self) -> None:
         import time
+        hid = _hid()
         seq, pads, pads_at, batt, batt_at, t0 = 0, [], 0.0, None, 0.0, time.time()
+        state, devs, last_rgb = "discharging", {}, {}
         wait = self.interval
+
+        def close_all():
+            for d in devs.values():
+                try:
+                    d.close()
+                except Exception:
+                    pass
+            devs.clear()
+
         while not self._stop.wait(wait):
             try:
                 cfg = sanitize(self._get_cfg())
                 animated = cfg["mode"] != "static"
-                wait = (0.22 if animated else self.interval)
-                if not cfg["keep"] and not animated or not available():
+                leds = cfg["player_leds"]
+                fast = animated or leds
+                wait = (0.033 if animated else (0.5 if leds else self.interval))
+                if not cfg["keep"] and not fast or not available():
                     wait = self.interval
+                    close_all()
                     continue
                 now = time.time()
-                if now - pads_at > (4 if animated else 0):
+                if now - pads_at > (4 if fast else 0):
                     pads, pads_at = detect(), now
-                if cfg["mode"] == "battery" and pads and now - batt_at > 25:
+                    if {p.path for p in pads} != set(devs):
+                        close_all()
+                if (cfg["mode"] == "battery" or leds) and pads and now - batt_at > 25:
                     info = battery(pads[0])
-                    batt = info["percent"] if info else batt
+                    if info:
+                        batt, state = info["percent"], info["state"]
                     batt_at = now
                 eff = effective_config(cfg, self._get_games())
                 if animated:
                     eff["_rgb"] = frame_color(cfg, now - t0, batt)
+                if leds and batt is not None:
+                    eff["_player"] = player_mask(batt, state != "discharging", now)
                 for pad in pads:
                     seq = (seq + 1) & 0x0F
-                    apply(pad, eff, seq, mode="keep")
+                    d = None
+                    if fast and hid:                                    # jedno otwarte połączenie na czas animacji
+                        d = devs.get(pad.path)
+                        if d is None:
+                            try:
+                                d = hid.device()
+                                d.open_path(pad.path)
+                                devs[pad.path] = d
+                            except Exception:
+                                d = None
+                    sig = (tuple(eff.get("_rgb") or cfg["color"]), eff.get("_player"))
+                    if animated and last_rgb.get(pad.path) == sig:
+                        continue                                        # ten sam kolor - nie zapychamy Bluetootha
+                    ok, _m = apply(pad, eff, seq, mode="keep", dev=d)
+                    if not ok and d is not None:
+                        try:
+                            d.close()
+                        except Exception:
+                            pass
+                        devs.pop(pad.path, None)
+                    last_rgb[pad.path] = sig if ok else None
             except Exception:
                 log.debug("Keeper: błąd odświeżania pada", exc_info=True)
+                close_all()
+        close_all()
 
 
 # --------------------------------------------------------------------------- bateria

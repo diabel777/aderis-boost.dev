@@ -183,6 +183,22 @@ def is_laptop() -> bool:
 
 
 # --------------------------------------------------------------------------- sieć
+_USB_SUB, _USB_SUSPEND = "2a737441-1930-4402-8d77-b2bebba308a3", "48e6b7a6-50f5-4782-a5d4-53bb8f07e226"
+
+
+def disable_usb_selective_suspend() -> tuple[bool, str]:
+    """Wyłącza usypianie portów USB w aktywnym planie zasilania (kierownica/pad nie 'odpada' w trakcie jazdy). Bez admina."""
+    if os.name != "nt":
+        return False, "Tylko Windows."
+    exe = system_exe("powercfg")
+    errs = 0
+    for flag in ("/setacvalueindex", "/setdcvalueindex"):
+        rc, _ = _run([exe, flag, "SCHEME_CURRENT", _USB_SUB, _USB_SUSPEND, "0"])
+        errs += rc != 0
+    _run([exe, "/setactive", "SCHEME_CURRENT"])
+    return (errs == 0), ("Wyłączono usypianie portów USB." if errs == 0 else "Nie udało się zmienić usypiania USB (ustaw ręcznie w planie zasilania).")
+
+
 def flush_dns() -> tuple[bool, str]:
     rc, out = _run(["ipconfig", "/flushdns"])
     return rc == 0, "Wyczyszczono pamięć podręczną DNS." if rc == 0 else out.strip()[:300]

@@ -15,14 +15,14 @@ _FALLBACK = {
     "fonts": {"family": "Segoe UI Variable Display", "big": 34, "title": 30, "heading": 16, "body": 13, "small": 11},
     "radius": {"card": 24, "button": 14},
     "window": {"width": 1140, "height": 780, "min_width": 980, "min_height": 680},
-    "animations": False,
+    "animations": True,
 }
 
 c = SimpleNamespace()      # kolory      -> theme.c.accent
 f = SimpleNamespace()      # fonty (rozmiary)
 r = SimpleNamespace()      # zaokrąglenia
 win = SimpleNamespace()    # okno
-flags = SimpleNamespace(animations=False)
+flags = SimpleNamespace(animations=True)
 _font_cache: dict = {}
 
 
@@ -56,7 +56,7 @@ def load() -> None:
     f.__dict__.update(data["fonts"])
     r.__dict__.update(data["radius"])
     win.__dict__.update(data["window"])
-    flags.animations = bool(data.get("animations", False))
+    flags.animations = bool(data.get("animations", True))
     _font_cache.clear()
     ctk.set_appearance_mode("dark")
 

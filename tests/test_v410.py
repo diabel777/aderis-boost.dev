@@ -98,3 +98,15 @@ class TestPadsStageC(unittest.TestCase):
         c = pb.Tracker()
         c.add(50, "charging", now=0)
         self.assertIn("naładowania", pb.describe(c))
+
+    def test_player_leds_and_report(self):
+        from pro_optimizer import gamepad as gp
+        self.assertEqual(gp.player_mask(100), 0x1F)
+        self.assertEqual(gp.player_mask(15), 0x04)
+        self.assertNotEqual(gp.player_mask(50, True, 0.0), gp.player_mask(50, True, 0.6))
+        rep = gp.build_dualsense({"_player": 0x0E, "color": [1, 2, 3]}, bluetooth=False, mode="keep")
+        self.assertEqual(rep[0], 0x02)
+        self.assertTrue(rep[2] & 0x10)          # valid_flag1: diody gracza
+        self.assertEqual(rep[1 + 43], 0x0E)
+        rep2 = gp.build_dualsense({"color": [1, 2, 3]}, bluetooth=False, mode="keep")
+        self.assertFalse(rep2[2] & 0x10)

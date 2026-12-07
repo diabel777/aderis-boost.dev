@@ -8,7 +8,7 @@ import tkinter.filedialog as fd
 
 import customtkinter as ctk
 
-from ... import automation, fan as fanmod, paths, profiles, winsys
+from ... import automation, config, fan as fanmod, paths, profiles, winsys
 from ...security import DEFAULT_HOSTS
 from ...update_key import PUBLIC_KEY_HEX
 from ...version import APP_NAME, VERSION

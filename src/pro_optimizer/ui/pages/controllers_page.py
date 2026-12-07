@@ -50,7 +50,7 @@ class Orb(tk.Canvas):
 
 class ControllersPage(Page):
     title = "Pady i kierownice"
-    subtitle = "Kolor, wibracje i dźwięk pada PS4/PS5 oraz realistyczne ustawienia kierownicy do Forza Horizon."
+    subtitle = "Kolor, animacje, bateria i dźwięk pada PS4/PS5 oraz automatyczna konfiguracja kierownicy."
 
     def __init__(self, master, app):
         super().__init__(master, app)
@@ -67,6 +67,7 @@ class ControllersPage(Page):
         self.pad_body.pack(fill="both", expand=True)
         self._build_pad(self.pad_body)
         self._build_wheel(self.wheel_body)
+        self.after(300, self.refresh_wheel)
         self.after(5000, self._poll_battery)
 
     def _tab(self, which: str) -> None:
@@ -93,6 +94,8 @@ class ControllersPage(Page):
         self.st_conn.pack(side="left", padx=14, pady=12)
         self.batt = w.label(strip, "", "body", c.text, "bold")
         self.batt.pack(side="right", padx=14)
+        self.est_top = w.label(strip, "", "small", c.muted)
+        self.est_top.pack(side="right", padx=(0, 12))
         self.batt_bar = w.progress(strip, width=160)
         self.batt_bar.set(0)
         self.batt_bar.pack(side="right")
@@ -127,6 +130,9 @@ class ControllersPage(Page):
         self.al_low.set(f"{al['low']}%" if f"{al['low']}%" in ("10%", "15%", "20%", "30%") else ("wyłączone" if al["low"] == 0 else "15%"))
         self.al_low.pack(side="left", padx=8)
         w.switch(bc, "Powiadom, gdy pad jest naładowany", variable=self.al_full, command=self._save_alerts).pack(anchor="w", padx=22, pady=4)
+        self.pleds = tk.BooleanVar(value=self.cfg["player_leds"])
+        w.switch(bc, "Białe diody pod touchpadem pokazują baterię (5 diod = pełna; przy ładowaniu ostatnia pulsuje)",
+                 variable=self.pleds, command=self._leds_changed).pack(anchor="w", padx=22, pady=4)
         tr = ctk.CTkFrame(bc, fg_color="transparent", height=1)
         tr.pack(fill="x", padx=22, pady=(6, 2))
         w.button(tr, "Wyślij testowe powiadomienie", self._test_notify, "ghost", height=34, width=240).pack(side="left")
@@ -217,6 +223,7 @@ class ControllersPage(Page):
             v.trace_add("write", lambda *_: self._preview_reset())
         self._t0 = __import__("time").time()
         self._batt_pct = None
+        self._charging = False
         self.after(100, self._preview_tick)
 
         # --- wibracje i spusty
@@ -308,7 +315,10 @@ class ControllersPage(Page):
                 rgb = [x * k for x in rgb]
                 self.orb.show(rgb)
                 segs = [[x * k for x in p] for p in self.palette] if cfg["mode"] == "palette" else None
-                self.padview.show(rgb, segs)
+                leds = None
+                if self.pleds.get() and self._batt_pct is not None:
+                    leds = gp.player_mask(self._batt_pct, self._charging, __import__("time").time())
+                self.padview.show(rgb, segs, leds=leds)
         except Exception:
             pass
         self.after(60, self._preview_tick)
@@ -441,6 +451,7 @@ class ControllersPage(Page):
             "keep": self.keep.get(), "auto_triggers": self.auto_trig.get(),
             "mode": self.mode.get(), "speed": self.speed.get(), "color2": [v.get() for v in self.col2],
             "palette": self.palette, "palette_style": self.pal_style.get(), "steps": self.steps,
+            "player_leds": self.pleds.get(),
         }
         return gp.sanitize(cfg)
 
@@ -484,6 +495,7 @@ class ControllersPage(Page):
             col = c.danger if b["percent"] <= 15 and b["state"] == "discharging" else (c.success if b["state"] != "discharging" else c.text)
             self.batt.configure(text=f"{b['percent']}%  ({state})", text_color=col)
             self._batt_pct = b["percent"]
+            self._charging = b["state"] != "discharging"
             watch = getattr(self.app, "pad_watch", None)
             if watch:
                 watch.feed(b["percent"], b["state"])
@@ -492,6 +504,11 @@ class ControllersPage(Page):
             self.batt_bar.configure(progress_color=col if col != c.text else gp_color(b["percent"]))
             self.batt_bar.set(b["percent"] / 100)
         self.app.bg.run(work, done)
+
+    def _leds_changed(self) -> None:
+        cfg = dict(self.app.settings.get("pad") or {})
+        cfg["player_leds"] = bool(self.pleds.get())
+        self.app.settings.set("pad", gp.sanitize({**self.cfg, **cfg}))
 
     def _save_alerts(self) -> None:
         low = self.al_low.get()
@@ -503,7 +520,15 @@ class ControllersPage(Page):
         from ... import padbattery as pb
         watch = getattr(self.app, "pad_watch", None)
         if watch:
-            self.est.configure(text=pb.describe(watch.tracker), text_color=c.text if watch.tracker.minutes_left() else c.muted)
+            d = pb.describe(watch.tracker)
+            self.est.configure(text=d, text_color=c.text if watch.tracker.minutes_left() else c.muted)
+            m = watch.tracker.minutes_left()
+            if m is not None and self.pads:
+                h, mm = divmod(m, 60)
+                chg = watch.tracker.samples and watch.tracker.samples[-1][2] != "discharging"
+                self.est_top.configure(text=("do pełna: " if chg else "jeszcze: ") + (f"{h} h {mm} min" if h else f"{mm} min"))
+            else:
+                self.est_top.configure(text="")
         keeper = getattr(self.app, "pad_keeper", None)
         try:
             ov = gp.trigger_overrides(keeper._get_games()) if keeper else {}
@@ -582,77 +607,54 @@ class ControllersPage(Page):
 
     # ================================================================== KIEROWNICA
     def _build_wheel(self, body) -> None:
-        cfg = self.app.settings.get("wheel") or {}
-        self.w_brand = tk.StringVar(value=cfg.get("brand", "g29") if cfg.get("brand") in wh.BRANDS else "g29")
-        self.w_game = tk.StringVar(value=cfg.get("game", "fh5") if cfg.get("game") in wh.GAMES else "fh5")
-        self.w_style = tk.StringVar(value=cfg.get("style", "real") if cfg.get("style") in wh.STYLES else "real")
         sc = w.card(body)
         sc.pack(fill="x")
-        w.label(sc, "Realistyczna kierownica w Forza Horizon", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 2))
-        w.label(sc, "Forza nie pozwala bezpiecznie zmieniać ustawień z zewnątrz, więc dostajesz gotową ściągę wartości do wpisania "
-                "w sterowniku kierownicy i w menu gry.", "small", c.muted, wraplength=720).pack(fill="x", padx=22)
-        self.bmap = {v["name"]: k for k, v in wh.BRANDS.items()}
-        self.gmap = {v: k for k, v in wh.GAMES.items()}
-        self.smap = {v[0]: k for k, v in wh.STYLES.items()}
-        for txt, var, mp, src in (("Kierownica", self.w_brand, self.bmap, {k: v["name"] for k, v in wh.BRANDS.items()}),
-                                  ("Gra", self.w_game, self.gmap, wh.GAMES),
-                                  ("Styl jazdy", self.w_style, self.smap, {k: v[0] for k, v in wh.STYLES.items()})):
-            rw = ctk.CTkFrame(sc, fg_color="transparent", height=1)
-            rw.pack(fill="x", padx=22, pady=4)
-            w.label(rw, txt, "body", c.text, "bold", width=110).pack(side="left")
-            m = w.option_menu(rw, list(mp), command=lambda v, var=var, mp=mp: (var.set(mp[v]), self._show_wheel()), width=320)
-            m.set(src[var.get()])
-            m.pack(side="left", padx=8)
-        self.style_desc = w.label(sc, "", "small", c.muted, wraplength=700)
-        self.style_desc.pack(fill="x", padx=22, pady=(4, 16))
+        w.label(sc, "Kierownica", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 2))
+        self.wheel_msg = w.label(sc, "Szukam kierownicy…", "body", c.muted, wraplength=720)
+        self.wheel_msg.pack(fill="x", padx=22)
+        r = ctk.CTkFrame(sc, fg_color="transparent", height=1)
+        r.pack(fill="x", padx=22, pady=(10, 6))
+        w.button(r, "Skonfiguruj automatycznie", self.auto_wheel, "primary", height=40, width=220).pack(side="left")
+        w.button(r, "Odśwież", self.refresh_wheel, "ghost", height=40, width=110).pack(side="left", padx=8)
+        w.button(r, "Kalibracja Windows", self.open_joy, "ghost", height=40, width=190).pack(side="left")
+        self.wheel_out = w.label(sc, "", "small", c.muted, wraplength=720)
+        self.wheel_out.pack(fill="x", padx=22, pady=(4, 6))
+        w.label(sc, "Co robi „Skonfiguruj automatycznie”: wykrywa kierownicę, włącza w Windows to, co da się bezpiecznie zmienić "
+                "(wyłącza oszczędzanie energii portów USB i otwiera kalibrację). Ustawień wewnątrz gry (Forza, ETS2 itd.) ani sterownika "
+                "producenta aplikacja nie zmienia - to wymagałoby ingerencji w pliki gry i grozi banem, więc tego celowo nie ma.",
+                "small", c.muted, wraplength=720).pack(fill="x", padx=22, pady=(0, 16))
 
-        self.out = w.card(body)
-        self.out.pack(fill="x", pady=(14, 0))
-        self.wheel_inner = ctk.CTkFrame(self.out, fg_color="transparent")
-        self.wheel_inner.pack(fill="x", padx=22, pady=16)
-        bar = ctk.CTkFrame(body, fg_color="transparent", height=1)
-        bar.pack(fill="x", pady=(14, 20))
-        w.button(bar, "Kopiuj do schowka", self.copy_wheel, "primary", height=38, width=170).pack(side="left")
-        w.button(bar, "Zapisz jako plik", self.save_wheel, "ghost", height=38, width=150).pack(side="left", padx=8)
-        w.button(bar, "Kalibracja kontrolerów Windows", self.open_joy, "ghost", height=38, width=240).pack(side="left")
-        self._show_wheel()
+    def refresh_wheel(self) -> None:
+        self.wheel_msg.configure(text="Szukam kierownicy…", text_color=c.muted)
 
-    def _profile(self) -> dict:
-        return wh.profile(self.w_brand.get(), self.w_game.get(), self.w_style.get())
+        def done(names):
+            if names:
+                self.wheel_msg.configure(text="●  " + ", ".join(names), text_color=c.success)
+            else:
+                self.wheel_msg.configure(text="Nie widzę kierownicy. Podłącz ją kablem USB i kliknij „Odśwież”.", text_color=c.muted)
+        self.app.bg.run(wh.detect_wheels, done)
 
-    def _show_wheel(self) -> None:
-        self.app.settings.set("wheel", {"brand": self.w_brand.get(), "game": self.w_game.get(), "style": self.w_style.get()})
-        p = self._profile()
-        self.style_desc.configure(text=wh.STYLES[self.w_style.get()][1])
-        for ch in self.wheel_inner.winfo_children():
-            ch.destroy()
-        w.label(self.wheel_inner, "Sterownik kierownicy", "heading", c.text, "bold").pack(fill="x", pady=(0, 4))
-        for k, v in p["driver"]:
-            w.label(self.wheel_inner, f"{k}: {v}", "body", c.text).pack(fill="x")
-        w.label(self.wheel_inner, "Ustawienia w grze", "heading", c.text, "bold").pack(fill="x", pady=(12, 4))
-        for name, val, desc in p["game_rows"]:
-            rw = ctk.CTkFrame(self.wheel_inner, fg_color="transparent")
-            rw.pack(fill="x", pady=2)
-            w.badge(rw, str(val), c.accent).pack(side="right")
-            w.label(rw, name, "body", c.text, "bold").pack(fill="x")
-            w.label(rw, desc, "small", c.muted, wraplength=620).pack(fill="x")
-        w.label(self.wheel_inner, "Wskazówki", "heading", c.text, "bold").pack(fill="x", pady=(12, 4))
-        for n in p["notes"]:
-            w.label(self.wheel_inner, "• " + n, "small", c.muted, wraplength=700).pack(fill="x", pady=1)
+    def auto_wheel(self) -> None:
+        """Bezpieczna konfiguracja po stronie Windows: brak usypiania portów USB (kierownica nie 'odpada'), potem kalibracja."""
+        def work():
+            from ... import winsys
+            names = wh.detect_wheels()
+            msgs = []
+            try:
+                ok, m = winsys.disable_usb_selective_suspend()
+                msgs.append(m if m else ("Wyłączono usypianie portów USB." if ok else "Nie udało się zmienić usypiania USB."))
+            except Exception:
+                msgs.append("Usypianie USB: pominięto (brak obsługi w tej wersji).")
+            return names, msgs
 
-    def copy_wheel(self) -> None:
-        self.clipboard_clear()
-        self.clipboard_append(wh.to_text(self._profile()))
-        self.app.toast.show("Skopiowano ustawienia do schowka.", "ok")
-
-    def save_wheel(self) -> None:
-        from tkinter import filedialog
-        path = filedialog.asksaveasfilename(parent=self, defaultextension=".txt", initialfile="ustawienia-kierownicy.txt",
-                                            filetypes=[("Tekst", "*.txt")])
-        if path:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(wh.to_text(self._profile()))
-            self.app.toast.show("Zapisano plik.", "ok")
+        def done(res):
+            names, msgs = res
+            if not names:
+                self.wheel_out.configure(text="Nie widzę kierownicy - podłącz ją i spróbuj ponownie.")
+                return
+            self.wheel_out.configure(text="Wykryto: " + ", ".join(names) + ".  " + "  ".join(msgs) + "  Otwieram kalibrację Windows.")
+            self.open_joy()
+        self.app.bg.run(work, done)
 
     def open_joy(self) -> None:
         import os
