@@ -7,7 +7,7 @@ import zipfile
 
 import pytest
 
-from pro_optimizer import cloud
+from aderis_boost import cloud
 
 
 def test_code_normalization_and_validation():
@@ -72,7 +72,7 @@ def test_ask_ai_filters_actions(monkeypatch):
 
 
 def test_ai_actions_whitelist():
-    from pro_optimizer import ai_actions as aa
+    from aderis_boost import ai_actions as aa
     assert aa.validate({"id": "rm_rf"}) is None
     assert aa.validate({"id": "open_page", "args": {"page": "../../x"}}) is None
     ok = aa.validate({"id": "open_page", "args": {"page": "speed", "evil": 1}})

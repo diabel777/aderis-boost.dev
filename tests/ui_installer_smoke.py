@@ -7,11 +7,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src")); sys.path.insert(0, str(ROOT / "installer")); sys.path.insert(0, str(ROOT / "tests"))
 out = Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp()); out.mkdir(parents=True, exist_ok=True)
 tmp = Path(tempfile.mkdtemp())
-os.environ.update(LOCALAPPDATA=str(tmp / "L"), APPDATA=str(tmp / "R"), PRO_OPT_HOME=str(tmp / "L" / "ProUltimateOptimizer"))
+os.environ.update(LOCALAPPDATA=str(tmp / "L"), APPDATA=str(tmp / "R"), ADERIS_HOME=str(tmp / "L" / "AderisBoost"))
 
 from test_core import _H
-from pro_optimizer import ed25519, security, updater, install, paths
-from pro_optimizer.version import APP_EXE
+from aderis_boost import ed25519, security, updater, install, paths
+from aderis_boost.version import APP_EXE
 import installer as setup_mod
 
 sk = os.urandom(32); pk = ed25519.public_key(sk).hex()

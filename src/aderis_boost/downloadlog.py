@@ -1,6 +1,6 @@
 """Dziennik pobrań: prosta lista „co, kiedy i skąd zostało pobrane / zapisane". Tylko wpisy tekstowe - żadnych plików.
 
-Plik: %LOCALAPPDATA%\\ProUltimateOptimizer\\logs\\downloads.jsonl (jedna linia = jeden wpis). Ostatnie MAX_ENTRIES wpisów."""
+Plik: %LOCALAPPDATA%\\AderisBoost\\logs\\downloads.jsonl (jedna linia = jeden wpis). Ostatnie MAX_ENTRIES wpisów."""
 from __future__ import annotations
 
 import json

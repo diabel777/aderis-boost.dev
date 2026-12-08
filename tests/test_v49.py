@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from pro_optimizer import autobackup, cloud, downloadlog, paths, sensors, speedreport, speedtest as st, storage
+from aderis_boost import autobackup, cloud, downloadlog, paths, sensors, speedreport, speedtest as st, storage
 
 
 class FakeSettings(dict):
@@ -57,7 +57,7 @@ def test_storage_modes(monkeypatch):
 
 
 def _fake_snapshot(tmp_path, monkeypatch):
-    from pro_optimizer import snapshot
+    from aderis_boost import snapshot
     d = tmp_path / "Snapshots" / "2026-12-01_10-00-00"
     d.mkdir(parents=True)
     (d / "manifest.json").write_text("{}")
@@ -159,12 +159,12 @@ def test_ask_ai_includes_usage(monkeypatch):
 
 def test_shell_is_sandboxed_during_tests(tmp_path, monkeypatch):
     """Regresja: testy nie mogą dotykać prawdziwego pulpitu / Menu Start / rejestru (psuły skróty użytkownika po każdym buildzie)."""
-    from pro_optimizer import shell
-    monkeypatch.setenv("PRO_OPT_HOME", str(tmp_path / "home"))
+    from aderis_boost import shell
+    monkeypatch.setenv("ADERIS_HOME", str(tmp_path / "home"))
     assert shell.sandbox()
     for p in shell.shortcut_paths().values():
         assert str(tmp_path) in str(p)
     assert shell.uninstall_key().endswith("-TEST")
     shell.stop_running_app()                      # w sandboksie nic nie robi (nie zabija prawdziwej aplikacji)
-    monkeypatch.delenv("PRO_OPT_HOME")
+    monkeypatch.delenv("ADERIS_HOME")
     assert not shell.sandbox() and not shell.uninstall_key().endswith("-TEST")

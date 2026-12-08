@@ -5,10 +5,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 _tmp = tempfile.mkdtemp()
-os.environ["PRO_OPT_HOME"] = _tmp
+os.environ["ADERIS_HOME"] = _tmp
 
-from pro_optimizer import analyzer, automation, config, drivers, fan, games, paths, version
-from pro_optimizer.settings import Settings
+from aderis_boost import analyzer, automation, config, drivers, fan, games, paths, version
+from aderis_boost.settings import Settings
 
 
 class TestGames(unittest.TestCase):

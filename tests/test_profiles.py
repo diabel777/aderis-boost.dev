@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-from pro_optimizer import profiles  # noqa: E402
+from aderis_boost import profiles  # noqa: E402
 
 KNOWN = {"power", "gamemode", "fse"}
 PRESETS = {"balanced", "performance"}

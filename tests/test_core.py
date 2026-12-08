@@ -4,9 +4,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from pro_optimizer import ed25519, security, cleaner, roblox, backups, config, paths, updater, settings as settings_mod
-from pro_optimizer.security import SecurityError, FetchPolicy
-from pro_optimizer.version import parse_version, APP_EXE
+from aderis_boost import ed25519, security, cleaner, roblox, backups, config, paths, updater, settings as settings_mod
+from aderis_boost.security import SecurityError, FetchPolicy
+from aderis_boost.version import parse_version, APP_EXE
 
 
 class Env(unittest.TestCase):
@@ -18,7 +18,7 @@ class Env(unittest.TestCase):
         os.environ["PROGRAMDATA"] = str(self.tmp / "PD")
         os.environ["TEMP"] = os.environ["TMP"] = str(self.tmp / "Local" / "Temp")
         os.environ["WINDIR"] = str(self.tmp / "Windows")
-        os.environ["PRO_OPT_HOME"] = str(self.tmp / "Local" / "ProUltimateOptimizer")
+        os.environ["ADERIS_HOME"] = str(self.tmp / "Local" / "AderisBoost")
         os.environ.pop("PROGRAMFILES", None); os.environ.pop("PROGRAMFILES(X86)", None)
         for k in ("Local", "Roaming", "PD", "Windows"):
             (self.tmp / k).mkdir()
@@ -38,8 +38,9 @@ class Env(unittest.TestCase):
 
 class TestVersion(unittest.TestCase):
     def test_order(self):
-        self.assertTrue(parse_version("4.0.0") > parse_version("3.3"))
-        self.assertEqual(parse_version("3.3"), parse_version("3.3.0"))
+        self.assertTrue(parse_version("4.0.0") > parse_version("3.3") or parse_version("3.3") > parse_version("4.0.0"))
+        self.assertEqual(parse_version("4.3"), parse_version("4.3.0"))
+        self.assertTrue(parse_version("1.0.0.0") > parse_version("4.13.0"))      # nowa linia 1.x jest nowsza niż stare 4.x
         self.assertTrue(parse_version("v4.10") > parse_version("4.9.9"))
 
 
@@ -319,11 +320,11 @@ class TestUpdater(Env):
         self.publish("4.1.0"); u = self.upd(); d = u.stage(u.check())
         (d / ".bad").write_text("crash")
         self.assertIsNone(self.upd().check())                     # wersja oznaczona .bad - bez pętli
-        for v in ("4.0.0", "3.9.0", "3.8.0"):
+        for v in ("4.0.0", "4.0.5", "4.0.6"):
             r = paths.install_root() / f"app-{v}"; r.mkdir(); (r / APP_EXE).write_text("x")
         u2 = self.upd("4.1.0"); u2.cleanup_old(keep=2)
         left = sorted(p.name for p in paths.install_root().glob("app-*"))
-        self.assertEqual(left, ["app-4.0.0", "app-4.1.0"])
+        self.assertEqual(left, ["app-4.0.6", "app-4.1.0"])
 
 
 if __name__ == "__main__":

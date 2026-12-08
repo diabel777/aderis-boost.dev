@@ -5,16 +5,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 out = Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp()); out.mkdir(parents=True, exist_ok=True)
 tmp = Path(tempfile.mkdtemp())
-for k, v in {"LOCALAPPDATA": tmp / "L", "APPDATA": tmp / "R", "PRO_OPT_HOME": tmp / "L" / "P"}.items():
+for k, v in {"LOCALAPPDATA": tmp / "L", "APPDATA": tmp / "R", "ADERIS_HOME": tmp / "L" / "P"}.items():
     os.environ[k] = str(v); Path(v).mkdir(parents=True, exist_ok=True)
-from pro_optimizer import analyzer, paths, automation
+from aderis_boost import analyzer, paths, automation
 paths.ensure_dirs()
 (paths.logs_dir() / "app.log").write_text(
-    "2026-11-21 10:00:00,001 INFO pro_optimizer.main: Start PRO Ultimate Optimizer v4.1.0\n"
-    "2026-11-21 10:00:05,002 INFO pro_optimizer.automation: Automatyzacja [ram]: zwolniono 1.2 GB (88 procesów)\n"
-    "2026-11-21 10:01:00,003 WARNING pro_optimizer.fan: Wentylator: Sterownik odmówił zmiany prędkości (kod 4)\n"
-    "2026-11-21 10:02:00,004 ERROR pro_optimizer.updater: Nie udało się sprawdzić aktualizacji\nTraceback (most recent call last):\n  File \"x.py\", line 1\nOSError: brak sieci\n", encoding="utf-8")
-from pro_optimizer.ui.app import App
+    "2026-11-21 10:00:00,001 INFO aderis_boost.main: Start PRO Ultimate Optimizer v4.1.0\n"
+    "2026-11-21 10:00:05,002 INFO aderis_boost.automation: Automatyzacja [ram]: zwolniono 1.2 GB (88 procesów)\n"
+    "2026-11-21 10:01:00,003 WARNING aderis_boost.fan: Wentylator: Sterownik odmówił zmiany prędkości (kod 4)\n"
+    "2026-11-21 10:02:00,004 ERROR aderis_boost.updater: Nie udało się sprawdzić aktualizacji\nTraceback (most recent call last):\n  File \"x.py\", line 1\nOSError: brak sieci\n", encoding="utf-8")
+from aderis_boost.ui.app import App
 app = App()
 def pump(s):
     end = time.time() + s

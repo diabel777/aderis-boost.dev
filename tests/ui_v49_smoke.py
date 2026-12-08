@@ -5,14 +5,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 out = Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp()); out.mkdir(parents=True, exist_ok=True)
 tmp = Path(tempfile.mkdtemp())
-for k, v in {"LOCALAPPDATA": tmp / "L", "APPDATA": tmp / "R", "PRO_OPT_HOME": tmp / "L" / "P"}.items():
+for k, v in {"LOCALAPPDATA": tmp / "L", "APPDATA": tmp / "R", "ADERIS_HOME": tmp / "L" / "P"}.items():
     os.environ[k] = str(v); Path(v).mkdir(parents=True, exist_ok=True)
-from pro_optimizer import cloud, downloadlog, paths, sensors, snapshot, storage
+from aderis_boost import cloud, downloadlog, paths, sensors, snapshot, storage
 paths.ensure_dirs()
 cloud.is_linked = lambda: True
 cloud.ai_usage = lambda: {"used": 4200, "limit": 15000, "resets_at": (time.time() + 5 * 3600) * 1000}
 cloud.list_items = lambda kind, *a, **k: ([{"id": 7, "name": "Kopia", "size": 120000, "meta": {"created": time.time() - 86400 * 3, "label": "Automatyczna kopia", "parts": ["windows", "apps"]}}] if kind == "backup" else [])
-from pro_optimizer.ui.app import App
+from aderis_boost.ui.app import App
 app = App()
 def pump(s):
     end = time.time() + s
@@ -43,7 +43,7 @@ fp._reading = sensors.Reading(cpu_load=34, cpu_freq_mhz=4200, cpu_cores=8, cpu_t
     net_down_mbps=8.2, net_up_mbps=1.1, top_procs=[("chrome.exe", 14.0), ("RobloxPlayerBeta.exe", 6.0)])
 fp._render_overview(); shot("wentylatory")
 # --- test internetu
-from pro_optimizer import speedtest as st
+from aderis_boost import speedtest as st
 app.show_page("speed"); pump(0.5)
 sp = app.page("speed")
 res = {"time": int(time.time()), "down": 212.4, "up": 41.3, "ping": 14, "jitter": 2.2, "loss": 0.0, "loaded_ping": 48, "ping_samples": [14, 15, 13, 16, 14, 14, 15, 13, 14, 22, 14, 14],

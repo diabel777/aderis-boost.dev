@@ -24,20 +24,21 @@ jobs:
           python tools/make_version_info.py
       - name: Budowanie
         run: |
-          python -m PyInstaller --noconfirm --clean specs/app.spec
           python -m PyInstaller --noconfirm --clean specs/launcher.spec
+          python -m PyInstaller --noconfirm --clean specs/app.spec
+          Copy-Item dist/AderisBoostApp/AderisBoostApp.exe dist/AderisBoostApp/ProUltimateOptimizerApp.exe -Force
           python -m PyInstaller --noconfirm --clean specs/setup.spec
       - name: Paczka i podpis
         env:
           POU_SIGNING_KEY: ${{ secrets.POU_SIGNING_KEY }}
         run: |
-          python tools/release.py package --dist dist/ProUltimateOptimizerApp --out release --tag ${{ github.ref_name }} --notes "Wydanie ${{ github.ref_name }}"
-          Copy-Item dist/ProUltimateOptimizer-Setup.exe release/
+          python tools/release.py package --dist dist/AderisBoostApp --out release --tag ${{ github.ref_name }} --notes "Wydanie ${{ github.ref_name }}"
+          Copy-Item dist/AderisBoost-Setup.exe release/
       - uses: softprops/action-gh-release@v2
         with:
           files: |
-            release/ProUltimateOptimizer-*.zip
-            release/ProUltimateOptimizer-Setup.exe
+            release/AderisBoost-*.zip
+            release/AderisBoost-Setup.exe
       - name: Opublikuj version.json (ogłoszenie aktualizacji)
         shell: bash
         run: |

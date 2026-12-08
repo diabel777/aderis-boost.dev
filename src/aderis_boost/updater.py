@@ -1,9 +1,9 @@
 """Aktualizacje w stylu Discorda/Squirrel.
 
 Układ instalacji:
-    %LOCALAPPDATA%\\ProUltimateOptimizer\\
-        ProUltimateOptimizer.exe        <- launcher (skróty wskazują na niego)
-        app-4.0.0\\ProUltimateOptimizerApp.exe
+    %LOCALAPPDATA%\\AderisBoost\\
+        AderisBoost.exe        <- launcher (skróty wskazują na niego)
+        app-4.0.0\\AderisBoostApp.exe
         app-4.1.0\\...                  <- nowa wersja wchodzi OBOK, nic nie nadpisuje
         Backups\\  config\\  logs\\  settings.json   <- dane użytkownika, przetrwają aktualizacje
 

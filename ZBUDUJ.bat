@@ -65,8 +65,8 @@ if errorlevel 1 (
 echo.
 echo ==============================================================
 echo  GOTOWE. W otwartym folderze sa 3 pliki:
-echo    ProUltimateOptimizer-Setup.exe
-echo    ProUltimateOptimizer-X.Y.Z.zip
+echo    AderisBoost-Setup.exe
+echo    AderisBoost-X.Y.Z.zip
 echo    version.json
 echo  Wyslij mi je i wgraj Setup.exe + zip do wydania na GitHubie.
 echo ==============================================================

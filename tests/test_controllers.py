@@ -2,7 +2,7 @@ import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import zlib
 
-from pro_optimizer import gamepad as g, wheel as wh
+from aderis_boost import gamepad as g, wheel as wh
 
 
 def test_sanitize_clamps_and_rejects_garbage():
@@ -49,7 +49,7 @@ def test_wheel_profiles_all_combinations():
 
 
 def test_nettools_and_autotune():
-    from pro_optimizer import autotune, nettools
+    from aderis_boost import autotune, nettools
     assert nettools.parse_ping("Average = 5ms") == 5.0 and nettools.parse_ping("brak") is None
     assert nettools.ping("evil.com; calc") is None            # tylko hosty z listy
     assert "power" not in autotune.plan(16, True, True)["tweaks"]   # laptop: bez planu max. wydajności
@@ -78,7 +78,7 @@ def test_auto_triggers_by_game():
 
 
 def test_integrity_detects_tampering(tmp_path):
-    from pro_optimizer import ed25519, integrity
+    from aderis_boost import ed25519, integrity
     sk = bytes(range(32))
     pk = ed25519.public_key(sk).hex()
     (tmp_path / "a.txt").write_text("hello")
@@ -94,8 +94,8 @@ def test_integrity_detects_tampering(tmp_path):
 
 
 def test_selfheal_restores_launcher(tmp_path):
-    from pro_optimizer import selfheal
-    from pro_optimizer.version import LAUNCHER_EXE
+    from aderis_boost import selfheal
+    from aderis_boost.version import LAUNCHER_EXE
     (tmp_path / LAUNCHER_EXE).write_bytes(b"launcher-bytes")
     selfheal.ensure(tmp_path)
     assert (tmp_path / selfheal.BACKUP).read_bytes() == b"launcher-bytes"
@@ -131,7 +131,7 @@ def test_bluetooth_detection():
 
 
 def test_speedtest_math_and_grading():
-    from pro_optimizer import speedtest as st
+    from aderis_boost import speedtest as st
     assert st.mbps(12_500_000, 1.0) == 100.0 and st.mbps(1, 0) == 0.0
     assert st.jitter([10, 12, 10, 14]) == (2 + 2 + 4) / 3
     good = st.grade({"ping": 12, "jitter": 2, "loss": 0, "down": 300, "up": 50, "loaded_ping": 25})
@@ -142,7 +142,7 @@ def test_speedtest_math_and_grading():
 
 
 def test_battery_tracker_alerts_and_estimates():
-    from pro_optimizer import padbattery as pb
+    from aderis_boost import padbattery as pb
     t = pb.Tracker()
     cfg = {"enabled": True, "drop": 5, "low": 15}
     t.add(80, "discharging", 0)
@@ -160,7 +160,7 @@ def test_battery_tracker_alerts_and_estimates():
 
 
 def test_ram_automation_modes():
-    from pro_optimizer import automation as au
+    from aderis_boost import automation as au
     base = {"ram": {"enabled": True, "threshold_pct": 80, "min_interval_min": 5, "interval_min": 10, "mode": "interval"}}
     assert au.plan(base, 1000, {"ram": 0}, 10, [], set()) == ["ram"]          # minęło 10 min, RAM niski -> czas
     assert au.plan(base, 100, {"ram": 0}, 99, [], set()) == []                 # tryb czasu ignoruje próg

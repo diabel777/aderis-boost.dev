@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-from .version import APP_ID
+from .version import APP_ID, LEGACY_APP_ID
 
 
 def local_appdata() -> Path:
@@ -13,10 +13,27 @@ def local_appdata() -> Path:
     return Path(v) if v else Path.home() / "AppData" / "Local"
 
 
+MIGRATED_MARKER = ".migrated"
+
+
+def legacy_root() -> Path:
+    """Stary katalog instalacji z czasów nazwy ProUltimateOptimizer."""
+    return local_appdata() / LEGACY_APP_ID
+
+
 def install_root() -> Path:
-    """Katalog instalacji: %LOCALAPPDATA%\\ProUltimateOptimizer (PRO_OPT_HOME tylko do testów)."""
-    override = os.environ.get("PRO_OPT_HOME")
-    return Path(override) if override else local_appdata() / APP_ID
+    """Katalog instalacji: %LOCALAPPDATA%\\AderisBoost (ADERIS_HOME tylko do testów).
+
+    Dopóki istnieje stara instalacja (ProUltimateOptimizer), a migracja jeszcze się nie udała (brak znacznika .migrated),
+    aplikacja zostaje w starym katalogu - nic się nie gubi, a migracja ponawia próbę przy kolejnych startach."""
+    override = os.environ.get("ADERIS_HOME")
+    if override:
+        return Path(override)
+    new = local_appdata() / APP_ID
+    old = legacy_root()
+    if os.name == "nt" and old.exists() and not (new / MIGRATED_MARKER).exists():
+        return old
+    return new
 
 
 def backups_dir() -> Path:

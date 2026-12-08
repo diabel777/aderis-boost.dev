@@ -2,7 +2,7 @@
 
 Dwuklik = instalacja (albo naprawa/aktualizacja, jeśli aplikacja już jest). Bez uprawnień administratora.
 Pobiera NAJNOWSZĄ wersję z internetu, sprawdza podpis cyfrowy i sumę SHA-256, instaluje w
-%LOCALAPPDATA%\\ProUltimateOptimizer, robi skróty i wpis w Ustawienia > Aplikacje.
+%LOCALAPPDATA%\\AderisBoost, robi skróty i wpis w Ustawienia > Aplikacje.
 
 Opcje wiersza poleceń:
     --silent        instalacja bez okna (kod wyjścia 0 = OK)
@@ -22,10 +22,10 @@ from pathlib import Path
 if not getattr(sys, "frozen", False):                       # uruchamianie z kodu: python installer/installer.py
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from pro_optimizer import install, paths                    # noqa: E402
-from pro_optimizer.security import SecurityError            # noqa: E402
-from pro_optimizer.updater import Updater                   # noqa: E402
-from pro_optimizer.version import APP_NAME                  # noqa: E402
+from aderis_boost import install, paths                    # noqa: E402
+from aderis_boost.security import SecurityError            # noqa: E402
+from aderis_boost.updater import Updater                   # noqa: E402
+from aderis_boost.version import APP_NAME                  # noqa: E402
 
 log = logging.getLogger("setup")
 
@@ -86,8 +86,8 @@ def run_silent(opts: install.InstallOptions) -> int:
 # --------------------------------------------------------------------------- GUI
 def run_gui(opts: install.InstallOptions, on_ready=None) -> int:
     import customtkinter as ctk
-    from pro_optimizer.ui import theme, widgets as w
-    from pro_optimizer.ui.theme import c
+    from aderis_boost.ui import theme, widgets as w
+    from aderis_boost.ui.theme import c
 
     theme.load()
 

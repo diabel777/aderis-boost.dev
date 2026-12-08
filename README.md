@@ -9,13 +9,13 @@ W v3.3 instalator ściągał surowy exe, a aktualizacja nadpisywała działając
 (zawodziło, gdy plik był jeszcze zablokowany), bez żadnej weryfikacji pobranego pliku. Teraz:
 
 ```
-%LOCALAPPDATA%\ProUltimateOptimizer\
-  ProUltimateOptimizer.exe     launcher (skróty wskazują na niego; uruchamia najnowszą dobrą wersję)
+%LOCALAPPDATA%\AderisBoost\
+  AderisBoost.exe     launcher (skróty wskazują na niego; uruchamia najnowszą dobrą wersję)
   app-4.0.0\ app-4.1.0\        kolejne wersje OBOK siebie - działająca nigdy nie jest nadpisywana
   Backups\ config\ logs\ settings.json     Twoje dane - aktualizacje ich nie ruszają
 ```
 
-* **Instalator** (`ProUltimateOptimizer-Setup.exe`) – ładny kreator z paskiem postępu, bez UAC, skróty (Pulpit/Menu Start),
+* **Instalator** (`AderisBoost-Setup.exe`) – ładny kreator z paskiem postępu, bez UAC, skróty (Pulpit/Menu Start),
   wpis w *Ustawienia → Aplikacje* (z odinstalowaniem), naprawa przy ponownym uruchomieniu.
 * **Aktualizacje w tle** – aplikacja sprawdza co N godzin (ustawienie), pobiera nową wersję do `app-X.Y.Z`,
   a ta uruchamia się przy następnym starcie (albo przyciskiem „Uruchom ponownie”).
@@ -46,7 +46,7 @@ Wymagania: Windows, Python 3.11+ (z tkinter, domyślnie jest w instalatorze z py
 1. `.\build.ps1 -Notes "Pierwsze wydanie v4"` – robi testy, **tworzy klucze** (jednorazowo), buduje 3 exe, paczkę i podpis → folder `release\`.
    Skopiuj `keys\release_private.key` w bezpieczne miejsce (menedżer haseł). **Nigdy** nie wrzucaj go na GitHub (`keys/` jest w `.gitignore`).
    Zgubisz klucz = zainstalowane aplikacje nie przyjmą kolejnych aktualizacji.
-2. Na GitHubie utwórz **Release** z tagiem `v4.0.0` i wgraj do niego: `ProUltimateOptimizer-4.0.0.zip` oraz `ProUltimateOptimizer-Setup.exe`.
+2. Na GitHubie utwórz **Release** z tagiem `v4.0.0` i wgraj do niego: `AderisBoost-4.0.0.zip` oraz `AderisBoost-Setup.exe`.
 3. **Dopiero potem** wrzuć `release\version.json` do głównego katalogu repo (branch `main`, zastępuje stary). To on „ogłasza” aktualizację.
    Kolejność ma znaczenie: dopóki `version.json` jest w starym formacie, instalator i aplikacja v4 (słusznie) go odrzucają.
 4. Dziel się linkiem do `Setup.exe` z Release’a.
@@ -56,7 +56,7 @@ i uruchomi go – instalator zrobi resztę. To jedyny moment bez weryfikacji pod
 Mogą zostać nieszkodliwe śmieci po v3.3 (`RobloxStudioOptimizer.exe` w AppData), jeśli były zablokowane.
 
 ### Kolejne wersje (3 kroki)
-1. Zmień `VERSION` w `src/pro_optimizer/version.py` (np. `4.0.1`).
+1. Zmień `VERSION` w `src/aderis_boost/version.py` (np. `4.0.1`).
 2. `.\build.ps1 -Notes "co nowego" -Tag v4.0.1`
 3. Release `v4.0.1` z `…-4.0.1.zip` (+ ewentualnie nowy Setup) → potem `version.json` do `main`.
 
@@ -65,7 +65,7 @@ Mogą zostać nieszkodliwe śmieci po v3.3 (`RobloxStudioOptimizer.exe` w AppDat
 
 ## Personalizacja (bez przebudowy)
 
-Pliki JSON w `%LOCALAPPDATA%\ProUltimateOptimizer\config\` (przycisk **Ustawienia → Utwórz pliki do edycji**) nadpisują domyślne po restarcie:
+Pliki JSON w `%LOCALAPPDATA%\AderisBoost\config\` (przycisk **Ustawienia → Utwórz pliki do edycji**) nadpisują domyślne po restarcie:
 
 | Plik | Co zmieniasz |
 |---|---|
@@ -73,7 +73,7 @@ Pliki JSON w `%LOCALAPPDATA%\ProUltimateOptimizer\config\` (przycisk **Ustawieni
 | `apps.user.json` | własne aplikacje do czyszczenia (dodają się do 29 wbudowanych; `"disabled": true` ukrywa wbudowaną) |
 | `presets.user.json` | własne profile Roblox (flagi FFlag) |
 
-W kodzie: nowe strony w `src/pro_optimizer/ui/pages/` (dopisz w `app.py → page_defs`), logika w `cleaner.py`, `roblox.py`, `winsys.py`.
+W kodzie: nowe strony w `src/aderis_boost/ui/pages/` (dopisz w `app.py → page_defs`), logika w `cleaner.py`, `roblox.py`, `winsys.py`.
 
 ## Uwaga o flagach Roblox
 Roblox wpuszcza tylko część flag (allowlista). Nieznane są ignorowane, a po aktualizacji Robloxa folder wersji się zmienia –
@@ -81,7 +81,7 @@ dlatego aplikacja sama **przywraca Twój profil po aktualizacji Robloxa** (możn
 
 ## Struktura
 ```
-src/pro_optimizer/   aplikacja + rdzeń (updater, security, install, shell, cleaner, roblox, winsys)
+src/aderis_boost/   aplikacja + rdzeń (updater, security, install, shell, cleaner, roblox, winsys)
 installer/           Setup (kreator)         launcher/   launcher + rollback + odinstalowanie
 config/              domyślne katalogi/motyw  tools/      release.py (klucze, paczka, podpis), ikona, metadane
 specs/               PyInstaller              tests/      testy (33) + smoke-testy GUI (xvfb)

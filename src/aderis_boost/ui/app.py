@@ -318,6 +318,13 @@ class App(ctk.CTk):
 
     # ------------------------------------------------------------------ zadania startowe
     def _startup_tasks(self) -> None:
+        def _legacy_cleanup():
+            try:
+                from .. import migrate
+                self.bg.run(migrate.cleanup_legacy)
+            except Exception:
+                log.debug("cleanup_legacy", exc_info=True)
+        self.after(45000, _legacy_cleanup)                     # dopiero gdy nowa aplikacja działa stabilnie
         self.bg.run(lambda: self.updater.cleanup_old(2))
 
         def integ_done(res):
@@ -329,7 +336,7 @@ class App(ctk.CTk):
         from .. import integrity
         self.integrity_result = None
         self.bg.run(integrity.check_running_app, integ_done)
-        if getattr(sys, "frozen", False) or os.environ.get("PRO_OPT_HOME"):
+        if getattr(sys, "frozen", False) or os.environ.get("ADERIS_HOME"):
             def heal():
                 from .. import selfheal
                 r = selfheal.ensure(last_shortcut_version=str(self.settings.get("shortcuts_version", "")))

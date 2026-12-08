@@ -1,6 +1,6 @@
 """Samonaprawa instalacji: po każdym starcie aplikacja pilnuje, żeby launcher, skróty i wpis w Aplikacjach istniały.
 
-Dlaczego: launcher (ProUltimateOptimizer.exe) jest małym, niepodpisanym plikiem. Gdy antywirus lub czyszczenie dysku
+Dlaczego: launcher (AderisBoost.exe) jest małym, niepodpisanym plikiem. Gdy antywirus lub czyszczenie dysku
 go usunie, skrót przestaje działać ("Problem ze skrótem"). Aplikacja trzyma więc jego kopię zapasową i sama ją
 przywraca; gdy kopii nie ma, skróty wskazują bezpośrednio na najnowszą wersję aplikacji."""
 from __future__ import annotations

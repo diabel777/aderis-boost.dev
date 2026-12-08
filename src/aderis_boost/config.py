@@ -1,6 +1,6 @@
 """Wczytywanie plików konfiguracyjnych: domyślne (w aplikacji) + Twoje nadpisania.
 
-Pliki do customizacji - kładziesz je w  %LOCALAPPDATA%\\ProUltimateOptimizer\\config\\ :
+Pliki do customizacji - kładziesz je w  %LOCALAPPDATA%\\AderisBoost\\config\\ :
     theme.json          - kolory, czcionki, zaokrąglenia (łączone z domyślnym)
     apps.user.json      - własne aplikacje do czyszczenia (dodają się do katalogu / nadpisują po "id")
     presets.user.json   - własne profile Roblox

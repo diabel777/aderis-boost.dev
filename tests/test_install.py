@@ -6,9 +6,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_core import Env, _H                                   # noqa: E402
-from pro_optimizer import ed25519, install, paths, security, updater   # noqa: E402
-from pro_optimizer.security import FetchPolicy, SecurityError   # noqa: E402
-from pro_optimizer.version import APP_EXE, LAUNCHER_EXE        # noqa: E402
+from aderis_boost import ed25519, install, paths, security, updater   # noqa: E402
+from aderis_boost.security import FetchPolicy, SecurityError   # noqa: E402
+from aderis_boost.version import APP_EXE, LAUNCHER_EXE        # noqa: E402
 
 
 class TestInstall(Env):
@@ -126,8 +126,8 @@ class TestInstall(Env):
 
     def test_deferred_delete_cmdline_has_no_escaped_quotes(self):
         # regresja: list2cmdline zamieniał " na \" i cmd.exe nic nie kasował (wykryte na prawdziwym Windowsie)
-        a = self.mk("Local/ProUltimateOptimizer/ProUltimateOptimizer.exe", 5)
-        d = self.tmp / "Local" / "ProUltimateOptimizer" / "app-4.0.0"; d.mkdir(parents=True)
+        a = self.mk("Local/AderisBoost/AderisBoost.exe", 5)
+        d = self.tmp / "Local" / "AderisBoost" / "app-4.0.0"; d.mkdir(parents=True)
         cmd = install.deferred_delete_cmdline([a, d])
         self.assertTrue(cmd.startswith('cmd.exe /d /s /c "ping -n 4 127.0.0.1 >nul & '))
         self.assertNotIn('\\"', cmd)
@@ -137,7 +137,7 @@ class TestInstall(Env):
 
 
     def test_uninstall_refuses_foreign_directory(self):
-        os.environ.pop("PRO_OPT_HOME")
+        os.environ.pop("ADERIS_HOME")
         with self.assertRaises(RuntimeError):
             install.uninstall(root=Path("/tmp") / "Documents")
 

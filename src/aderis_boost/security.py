@@ -28,7 +28,7 @@ DEFAULT_HOSTS = frozenset({
     "release-assets.githubusercontent.com",
 })
 
-USER_AGENT = "ProUltimateOptimizer-Updater/4"
+USER_AGENT = "AderisBoost-Updater/4"
 
 
 class SecurityError(Exception):

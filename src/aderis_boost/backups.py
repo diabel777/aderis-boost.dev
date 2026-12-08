@@ -1,4 +1,4 @@
-"""Kopie zapasowe ustawień (FFlags) i ich przywracanie. Folder: %LOCALAPPDATA%\\ProUltimateOptimizer\\Backups"""
+"""Kopie zapasowe ustawień (FFlags) i ich przywracanie. Folder: %LOCALAPPDATA%\\AderisBoost\\Backups"""
 from __future__ import annotations
 
 import logging

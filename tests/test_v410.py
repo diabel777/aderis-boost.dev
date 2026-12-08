@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from pro_optimizer import cloud, disklimits, paths
+from aderis_boost import cloud, disklimits, paths
 
 
 @pytest.fixture
@@ -48,7 +48,7 @@ def test_limit_label():
 
 
 def test_theme_derive_is_driven_by_one_color():
-    from pro_optimizer.ui import theme
+    from aderis_boost.ui import theme
     a, b = theme.derive("blue"), theme.derive("pink")
     assert a["accent"] != b["accent"] and a["bg"] != b["bg"]
     assert theme.derive("nie-ma")["accent_name"] == "blue"          # nieznany kolor -> domyślny
@@ -68,7 +68,7 @@ def test_share_report_parses_and_surfaces_server_error(monkeypatch):
 
 class TestPadsStageC(unittest.TestCase):
     def test_palette_and_custom_modes(self):
-        from pro_optimizer import gamepad as gp
+        from aderis_boost import gamepad as gp
         cfg = gp.sanitize({"mode": "palette", "palette": [[255, 0, 0], [0, 0, 255], "x", [1, 2]], "palette_style": "bad",
                            "steps": [{"c": [0, 255, 0], "ms": 5, "fade": False}, {"c": [9, 9, 9], "ms": 99999}, 7]})
         self.assertEqual(cfg["mode"], "palette")
@@ -87,7 +87,7 @@ class TestPadsStageC(unittest.TestCase):
         self.assertEqual(len(big["steps"]), gp.MAX_STEPS)
 
     def test_battery_estimate_fallback_and_measured(self):
-        from pro_optimizer import padbattery as pb
+        from aderis_boost import padbattery as pb
         t = pb.Tracker()
         t.add(80, "discharging", now=1000)
         self.assertIsNotNone(t.minutes_left())           # orientacyjnie od pierwszej próbki
@@ -100,7 +100,7 @@ class TestPadsStageC(unittest.TestCase):
         self.assertIn("naładowania", pb.describe(c))
 
     def test_player_leds_and_report(self):
-        from pro_optimizer import gamepad as gp
+        from aderis_boost import gamepad as gp
         self.assertEqual(gp.player_mask(100), 0x1F)
         self.assertEqual(gp.player_mask(15), 0x04)
         self.assertNotEqual(gp.player_mask(50, True, 0.0), gp.player_mask(50, True, 0.6))
@@ -110,3 +110,62 @@ class TestPadsStageC(unittest.TestCase):
         self.assertEqual(rep[1 + 43], 0x0E)
         rep2 = gp.build_dualsense({"color": [1, 2, 3]}, bluetooth=False, mode="keep")
         self.assertFalse(rep2[2] & 0x10)
+
+
+class TestRenameMigration(unittest.TestCase):
+    def test_versions_new_line_is_newer(self):
+        from aderis_boost.version import parse_version as pv
+        self.assertGreater(pv("1.0.0.0"), pv("4.13.0"))
+        self.assertGreater(pv("1.1.0.0"), pv("1.0.0.0"))
+        self.assertGreater(pv("4.13.0"), pv("4.12.1"))
+
+    def test_launcher_version_matches(self):
+        import importlib.util, pathlib
+        spec = importlib.util.spec_from_file_location("launcher_mod", pathlib.Path(__file__).resolve().parents[1] / "launcher" / "launcher.py")
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        self.assertGreater(m._ver("app-1.0.0.0"), m._ver("app-4.13.0"))
+        self.assertEqual(m._ver("app-4.13.0")[0], 4)
+
+    def test_migrate_data_copies_user_data_only(self):
+        import tempfile, pathlib
+        from aderis_boost import migrate
+        with tempfile.TemporaryDirectory() as d:
+            old, new = pathlib.Path(d) / "old", pathlib.Path(d) / "new"
+            (old / "Backups").mkdir(parents=True)
+            (old / "Backups" / "b1.json").write_text("{}")
+            (old / "config").mkdir()
+            (old / "config" / "theme.json").write_text("{}")
+            (old / "settings.json").write_text('{"a":1}')
+            (old / "app-4.12.1").mkdir()
+            (old / "app-4.12.1" / "x.exe").write_text("x")
+            (old / "ProUltimateOptimizer.exe").write_text("l")
+            (old / "downloads").mkdir()
+            got = migrate.migrate_data(old, new)
+            self.assertIn("settings.json", got)
+            self.assertTrue((new / "Backups" / "b1.json").exists())
+            self.assertTrue((new / "config" / "theme.json").exists())
+            self.assertFalse((new / "app-4.12.1").exists())
+            self.assertFalse((new / "ProUltimateOptimizer.exe").exists())
+            self.assertFalse((new / "downloads").exists())
+            self.assertTrue((old / "settings.json").exists())          # nic nie jest kasowane ze starego katalogu
+            migrate.mark_done(new, old)
+            self.assertFalse(migrate.needed(old, new))
+
+    def test_needed_only_with_old_install(self):
+        import tempfile, pathlib
+        from aderis_boost import migrate
+        with tempfile.TemporaryDirectory() as d:
+            old, new = pathlib.Path(d) / "old", pathlib.Path(d) / "new"
+            self.assertFalse(migrate.needed(old, new))
+            old.mkdir()
+            self.assertFalse(migrate.needed(old, new))                 # pusty katalog - nic do migracji
+            (old / "settings.json").write_text("{}")
+            self.assertTrue(migrate.needed(old, new))
+
+    def test_deferred_delete_kill_names(self):
+        import pathlib
+        from aderis_boost import install
+        cmd = install.deferred_delete_cmdline([pathlib.Path("C:/x/ProUltimateOptimizer")], ("ProUltimateOptimizerApp.exe",))
+        self.assertIn("ProUltimateOptimizerApp.exe", cmd)
+        self.assertNotIn("AderisBoostApp.exe", cmd)

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 from .ps import system_exe
-from .version import APP_EXE, APP_ID, APP_NAME, VERSION
+from .version import APP_EXE, APP_ID, APP_NAME, LEGACY_APP_EXE, LEGACY_APP_ID, VERSION
 
 log = logging.getLogger(__name__)
 
@@ -23,9 +23,9 @@ UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + 
 
 
 def sandbox() -> bool:
-    """True podczas testów (PRO_OPT_HOME): wtedy NIE wolno dotykać prawdziwego pulpitu, Menu Start, rejestru ani działającej aplikacji.
+    """True podczas testów (ADERIS_HOME): wtedy NIE wolno dotykać prawdziwego pulpitu, Menu Start, rejestru ani działającej aplikacji.
     To właśnie testy w ZBUDUJ.bat psuły prawdziwe skróty (kierowały je do kasowanego folderu tymczasowego)."""
-    return bool(os.environ.get("PRO_OPT_HOME"))
+    return bool(os.environ.get("ADERIS_HOME"))
 
 
 def uninstall_key() -> str:
@@ -125,7 +125,7 @@ def _short(p: Path) -> str:
 
 def _special_folder(csidl: int) -> Optional[Path]:
     if sandbox():
-        return Path(os.environ["PRO_OPT_HOME"]) / "_shell" / ("Programs" if csidl == _CSIDL_PROGRAMS else "Desktop")
+        return Path(os.environ["ADERIS_HOME"]) / "_shell" / ("Programs" if csidl == _CSIDL_PROGRAMS else "Desktop")
     if not NT:
         return None
     try:
@@ -296,15 +296,29 @@ def unregister_uninstall() -> None:
         log.warning("Nie udało się usunąć wpisu odinstalowania: %s", e)
 
 
-def stop_running_app() -> None:
-    """Zamyka działającą aplikację (przed aktualizacją launchera / odinstalowaniem)."""
+def unregister_legacy_uninstall() -> None:
+    """Usuwa stary wpis „Aplikacje i funkcje” z czasów nazwy ProUltimateOptimizer (po migracji)."""
     if not NT or sandbox():
         return
     try:
-        subprocess.run([system_exe("taskkill"), "/IM", APP_EXE, "/F"], creationflags=NO_WINDOW, timeout=15,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception:
+        import winreg
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + LEGACY_APP_ID)
+    except FileNotFoundError:
         pass
+    except Exception as e:
+        log.warning("Nie udało się usunąć starego wpisu odinstalowania: %s", e)
+
+
+def stop_running_app(legacy_too: bool = True) -> None:
+    """Zamyka działającą aplikację (przed aktualizacją launchera / odinstalowaniem)."""
+    if not NT or sandbox():
+        return
+    for exe in ((APP_EXE, LEGACY_APP_EXE) if legacy_too else (APP_EXE,)):
+        try:
+            subprocess.run([system_exe("taskkill"), "/IM", exe, "/F"], creationflags=NO_WINDOW, timeout=15,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
 
 
 def message_box(text: str, title: str = APP_NAME, flags: int = 0x40) -> int:

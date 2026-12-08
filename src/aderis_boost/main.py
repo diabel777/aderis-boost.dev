@@ -31,7 +31,7 @@ def acquire_single_instance(wait: float = 0.0) -> bool:
         return True
     deadline = time.time() + wait
     while True:
-        _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\ProUltimateOptimizer.SingleInstance")
+        _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\AderisBoost.SingleInstance")
         if ctypes.windll.kernel32.GetLastError() != 183:      # ERROR_ALREADY_EXISTS
             return True
         ctypes.windll.kernel32.CloseHandle(_mutex)
@@ -60,6 +60,9 @@ def _drop_admin() -> bool:
 def main() -> int:
     paths.ensure_dirs()
     setup_logging()
+    from . import migrate
+    if migrate.needed() and migrate.run_from_app():            # stara nazwa -> nowa; nowy launcher już wystartował
+        return 0
     if _drop_admin():
         logging.getLogger(__name__).info("Start z uprawnieniami admina bez prośby - uruchamiam ponownie jako zwykły użytkownik")
         return 0

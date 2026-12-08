@@ -1,8 +1,8 @@
 """Logika instalacji / odinstalowania (bez GUI - używa jej instalator, launcher i testy).
 
 Układ po instalacji (identyczny jak w Discordzie):
-    %LOCALAPPDATA%\\ProUltimateOptimizer\\
-        ProUltimateOptimizer.exe     launcher - na niego wskazują skróty i wpis w „Aplikacje”
+    %LOCALAPPDATA%\\AderisBoost\\
+        AderisBoost.exe     launcher - na niego wskazują skróty i wpis w „Aplikacje”
         app.ico                      ikona skrótów
         app-4.0.0\\...               aplikacja (kolejne wersje lądują obok, nic się nie nadpisuje)
         Backups\\ config\\ logs\\ settings.json     Twoje dane - aktualizacje ich nie ruszają
@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import paths, shell
-from .version import APP_EXE, APP_ID, LAUNCHER_EXE
+from .version import APP_EXE, APP_ID, LAUNCHER_EXE, LEGACY_APP_EXE, LEGACY_APP_ID, LEGACY_LAUNCHER_EXE
 
 log = logging.getLogger(__name__)
 
@@ -98,11 +98,21 @@ def install(opts: Optional[InstallOptions] = None, progress: Optional[Progress] 
             root: Optional[Path] = None) -> InstallResult:
     """Pełna instalacja / naprawa / aktualizacja do najnowszej wersji. Rzuca wyjątek z czytelnym komunikatem."""
     from .updater import Updater
+    from . import migrate
     opts = opts or InstallOptions()
-    root = Path(root) if root else paths.install_root()
     say = progress or (lambda *_: None)
+    old_root = None
+    if root is None and not migrate.sandbox() and migrate.needed():
+        # Setup uruchomiony na komputerze ze starą instalacją (ProUltimateOptimizer): dane przenosimy do nowego katalogu
+        old_root, root = paths.legacy_root(), paths.local_appdata() / APP_ID
+        say("connect", 0.01, "Przenoszenie Twoich danych ze starej instalacji…")
+        shell.stop_running_app()
+        migrate.migrate_data(old_root, root)
+    root = Path(root) if root else paths.install_root()
 
-    paths.ensure_dirs() if root == paths.install_root() else root.mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True)
+    if root == paths.install_root():
+        paths.ensure_dirs()
     say("connect", 0.02, "Łączenie z serwerem aktualizacji…")
     up = updater or Updater(current_version="0", root=root)       # "0" => zawsze bierz najnowszą wersję
     info = up.check()
@@ -138,6 +148,9 @@ def install(opts: Optional[InstallOptions] = None, progress: Optional[Progress] 
     say("shortcuts", 0.90, "Tworzenie skrótów…")
     made = shell.create_shortcuts(lp, icon, opts.desktop, opts.start_menu)
     registered = shell.register_uninstall(root, info.version, lp, icon)
+    if old_root is not None:
+        shell.unregister_legacy_uninstall()
+        migrate.mark_done(root, old_root)                  # stary katalog skasuje nowa aplikacja po pierwszym udanym starcie
     try:
         up.cleanup_old(2)
     except Exception:
@@ -153,7 +166,7 @@ def _cmd_safe(p: Path) -> bool:
     return not any(ch in str(p) for ch in '"&%^|<>\r\n')
 
 
-def _delete_after_exit(targets: list[Path]) -> None:
+def _delete_after_exit(targets: list[Path], kill_names: Optional[tuple] = None) -> None:
     """Launcher nie może skasować samego siebie - robi to osobny cmd po ok. 2 s."""
     targets = [t for t in targets if t.exists() and _cmd_safe(t)]
     if not targets:
@@ -164,24 +177,27 @@ def _delete_after_exit(targets: list[Path]) -> None:
         return
     # Wiersz poleceń podajemy jako GOTOWY TEKST. Przy liście argumentów Python zamieniłby cudzysłowy w ścieżce
     # na \" - a cmd.exe tego nie rozumie, więc nic by się nie skasowało. Składnia /s /c "..." jest właściwa dla cmd.
-    subprocess.Popen(deferred_delete_cmdline(targets),
+    subprocess.Popen(deferred_delete_cmdline(targets, kill_names),
                      creationflags=shell.NO_WINDOW | 0x00000200, close_fds=True,     # bez okna; NEW_PROCESS_GROUP
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def deferred_delete_cmdline(targets: list[Path]) -> str:
-    """Kasowanie z ponowieniami (po 2 s, 3 s i 5 s) - antywirus albo wygasający proces potrafią chwilowo zablokować plik."""
+def deferred_delete_cmdline(targets: list[Path], kill_names: Optional[tuple] = None) -> str:
+    """Kasowanie z ponowieniami (po 2 s, 3 s i 5 s) - antywirus albo wygasający proces potrafią chwilowo zablokować plik.
+    kill_names - procesy do zabicia przed kasowaniem (domyślnie obecna aplikacja i jej launcher; przy sprzątaniu po starej
+    nazwie podajemy stare nazwy, żeby NIE zabić właśnie działającej nowej aplikacji)."""
     parts = [f'rmdir /s /q "{t}"' if t.is_dir() else f'del /f /q "{t}"' for t in targets]
-    kill = f"taskkill /f /im {APP_EXE} >nul 2>&1 & taskkill /f /im {LAUNCHER_EXE} >nul 2>&1 & "
+    names = kill_names or (APP_EXE, LAUNCHER_EXE)
+    kill = "".join(f"taskkill /f /im {n} >nul 2>&1 & " for n in names)
     rounds = [f"ping -n {n} 127.0.0.1 >nul & " + kill + " & ".join(parts) for n in (4, 4, 6)]
     return 'cmd.exe /d /s /c "' + " & ".join(rounds) + '"'
 
 
 def _is_our_root(root: Path) -> bool:
     """Ochrona: kasujemy tylko katalog, który faktycznie jest katalogiem aplikacji."""
-    if os.environ.get("PRO_OPT_HOME"):
+    if os.environ.get("ADERIS_HOME"):
         return True                                # tryb testowy
-    return root.name.lower() == APP_ID.lower() and len(root.parts) > 2
+    return root.name.lower() in (APP_ID.lower(), LEGACY_APP_ID.lower()) and len(root.parts) > 2
 
 
 def uninstall(remove_data: bool = False, root: Optional[Path] = None, from_app: bool = False) -> list[str]:
@@ -194,7 +210,11 @@ def uninstall(remove_data: bool = False, root: Optional[Path] = None, from_app: 
         shell.stop_running_app()
     shell.remove_shortcuts()
     shell.unregister_uninstall()
+    shell.unregister_legacy_uninstall()
     done.append("skróty i wpis w Aplikacjach")
+    old = paths.legacy_root()
+    if remove_data and not os.environ.get("ADERIS_HOME") and old.is_dir() and old != root:
+        _delete_after_exit([old], kill_names=(LEGACY_APP_EXE, LEGACY_LAUNCHER_EXE))     # resztki po starej nazwie
 
     if remove_data:
         _delete_after_exit([root])

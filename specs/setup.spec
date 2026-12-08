@@ -3,7 +3,7 @@
 import os
 from PyInstaller.utils.hooks import collect_data_files
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
-LAUNCHER = os.path.join(ROOT, "dist", "ProUltimateOptimizer.exe")
+LAUNCHER = os.path.join(ROOT, "dist", "AderisBoost.exe")
 if not os.path.exists(LAUNCHER):
     raise SystemExit("Najpierw zbuduj launcher:  pyinstaller specs/launcher.spec")
 
@@ -19,7 +19,7 @@ a = Analysis(
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, a.binaries, a.datas, [],
-    name="ProUltimateOptimizer-Setup",
+    name="AderisBoost-Setup",
     console=False,
     upx=False,
     icon=os.path.join(ROOT, "assets", "icon.ico"),

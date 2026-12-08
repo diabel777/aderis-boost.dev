@@ -1,11 +1,11 @@
 """Narzędzie wydawcy: klucze, paczka aktualizacji, podpisany manifest.
 
     python tools/release.py keygen                 jednorazowo: tworzy parę kluczy Ed25519
-    python tools/release.py package --dist dist/ProUltimateOptimizerApp [--notes "..."] [--out release]
+    python tools/release.py package --dist dist/AderisBoostApp [--notes "..."] [--out release]
     python tools/release.py verify release/version.json
 
 Klucz PRYWATNY (keys/release_private.key lub zmienna POU_SIGNING_KEY w CI) podpisuje manifest.
-Klucz PUBLICZNY trafia do src/pro_optimizer/update_key.py i jest wkompilowany w aplikację -
+Klucz PUBLICZNY trafia do src/aderis_boost/update_key.py i jest wkompilowany w aplikację -
 dzięki temu nikt, kto nie ma Twojego klucza prywatnego (nawet z dostępem do repo na GitHubie),
 nie podrzuci użytkownikom fałszywej aktualizacji.
 """
@@ -23,12 +23,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from pro_optimizer import ed25519, security                         # noqa: E402
-from pro_optimizer.version import APP_EXE, SETUP_EXE, VERSION      # noqa: E402
+from aderis_boost import ed25519, security                         # noqa: E402
+from aderis_boost.version import APP_EXE, SETUP_EXE, VERSION      # noqa: E402
 
 REPO = "diabel777/aderis-boost.dev"
 KEY_FILE = ROOT / "keys" / "release_private.key"
-PUB_FILE = ROOT / "src" / "pro_optimizer" / "update_key.py"
+PUB_FILE = ROOT / "src" / "aderis_boost" / "update_key.py"
 
 
 def die(msg: str) -> None:
@@ -83,7 +83,7 @@ def cmd_package(a) -> None:
         die("Klucz publiczny wkompilowany w aplikację (update_key.py) NIE pasuje do klucza podpisu.\n"
             "Użytkownicy odrzuciliby tę aktualizację. Zbuduj aplikację ponownie po 'keygen'.")
 
-    from pro_optimizer import integrity
+    from aderis_boost import integrity
     (dist / integrity.FILE).write_text(json.dumps(integrity.build(dist, sk), indent=1) + "\n", encoding="utf-8")
     chk = integrity.verify(dist, pk)
     if not chk["ok"]:
@@ -93,7 +93,7 @@ def cmd_package(a) -> None:
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     ver = a.version or VERSION
-    zip_path = out / f"ProUltimateOptimizer-{ver}.zip"
+    zip_path = out / f"AderisBoost-{ver}.zip"
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for f in sorted(dist.rglob("*")):
             if f.is_file():

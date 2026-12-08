@@ -9,7 +9,7 @@ out = Path(sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp()); out.mkdir(
 
 tmp = Path(tempfile.mkdtemp())
 for k, v in {"LOCALAPPDATA": tmp / "Local", "APPDATA": tmp / "Roaming", "PROGRAMDATA": tmp / "PD", "WINDIR": tmp / "Win",
-             "TEMP": tmp / "Local" / "Temp", "TMP": tmp / "Local" / "Temp", "PRO_OPT_HOME": tmp / "Local" / "ProUltimateOptimizer"}.items():
+             "TEMP": tmp / "Local" / "Temp", "TMP": tmp / "Local" / "Temp", "ADERIS_HOME": tmp / "Local" / "AderisBoost"}.items():
     os.environ[k] = str(v); Path(v).mkdir(parents=True, exist_ok=True)
 
 def fake(rel, mb):
@@ -23,10 +23,10 @@ fake("Roaming/Opera Software/Opera GX Stable/Cache/x", 880); fake("Local/Google/
 fake("Local/Spotify/Data/x", 2210); fake("Local/Temp/junk.tmp", 310); fake("Local/NVIDIA/DXCache/s", 150)
 fake("Roaming/Code/CachedData/x", 95); fake("Local/Steam/htmlcache/x", 140); fake("Roaming/Telegram Desktop/tdata/user_data/cache/x", 260)
 
-from pro_optimizer import paths
+from aderis_boost import paths
 paths.ensure_dirs()
 import customtkinter as ctk
-from pro_optimizer.ui.app import App
+from aderis_boost.ui.app import App
 
 app = App()
 def pump(sec):
@@ -42,7 +42,7 @@ for pid in ("dashboard", "games", "diagnostics", "automation", "cleaner", "syste
     app.show_page(pid); pump(1.6 if pid in ("cleaner", "dashboard", "games", "diagnostics") else 0.6); shot(pid)
 
 # test dialogu potwierdzenia: kliknij "Tak" po 0.5 s
-from pro_optimizer.ui import widgets as w
+from aderis_boost.ui import widgets as w
 def click_button(text, tries=40):
     def rec(wd):
         for ch in wd.winfo_children():
@@ -65,7 +65,7 @@ app.toast.show("Zapisano profil „Zbalansowany” (player, studio).", "ok", 600
 # kliknięcie "Zastosuj profil" - sprawdza zapis ClientAppSettings.json w folderze wersji
 app.show_page("games"); pump(0.5)
 app.page("games").select("roblox_player"); pump(0.8); shot("games_roblox")
-from pro_optimizer.ui.pages.roblox_page import RobloxPage
+from aderis_boost.ui.pages.roblox_page import RobloxPage
 def find(wd, cls):
     for ch in wd.winfo_children():
         if isinstance(ch, cls): return ch
