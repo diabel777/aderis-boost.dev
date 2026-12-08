@@ -1,11 +1,11 @@
 {
-  "version": "4.12.1",
+  "version": "4.13.0",
   "notes": "",
   "package": {
-    "url": "https://github.com/diabel777/aderis-boost.dev/releases/download/v4.12.1/ProUltimateOptimizer-4.12.1.zip",
-    "sha256": "03a474a429fad24998af909dc3e225dbc091efb039089cb6ed8689211b1397ce",
-    "size": 21253967
+    "url": "https://github.com/diabel777/aderis-boost.dev/releases/download/v4.13.0/AderisBoost-4.13.0.zip",
+    "sha256": "e857c3e7fc89032ceae376bf0b0b720a6ad2d8faefcaab3fe0822cbb3eeaf81e",
+    "size": 33527082
   },
-  "download_url": "https://github.com/diabel777/aderis-boost.dev/releases/latest/download/ProUltimateOptimizer-Setup.exe",
-  "signature": "a3c8bce4c60e64b3a47f95e3ad721349d39cfa85e5270cb359dff41e682c081856a2357fc175384444a0ee87b33c8060d152c86ca7b4b0557372b9fec190c403"
+  "download_url": "https://github.com/diabel777/aderis-boost.dev/releases/latest/download/AderisBoost-Setup.exe",
+  "signature": "48b0a4531be1d10efa6b5b5b9283909c67f790e82c35b4fbe80eda0726f4f5e65bd858b96847bf3e08fc04049e9942ce434499d2b1ec8d6208e32bcbbee9e004"
 }
