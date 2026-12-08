@@ -123,6 +123,78 @@ def bench_disk(folder: Optional[Path] = None, size_mb: int = 256, progress: Opti
     return res
 
 
+# --------------------------------------------------------------------------- karta graficzna i procesor przez kodowanie wideo (ffmpeg)
+def _encode_fps(ffmpeg, enc: str, seconds: int = 5, size: str = "1920x1080", fps: int = 60) -> Optional[float]:
+    """Ile klatek 1080p kodek koduje na sekundę. Używa zwykłego kodera (NVENC/AMF/QuickSync albo x264) - to prawdziwe obciążenie
+    karty graficznej / procesora, bez sterowników i bez dotykania gier."""
+    import subprocess
+    from . import clips as cl
+    frames = seconds * fps
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", f"testsrc2=s={size}:r={fps}:d={seconds}"]
+    cmd += cl.encoder_args(enc, "normal")[:] + ["-pix_fmt", "yuv420p", "-f", "null", "-"]
+    t0 = time.perf_counter()
+    try:
+        r = subprocess.run([str(x) for x in cmd], capture_output=True, timeout=120, creationflags=cl.NO_WINDOW)
+    except Exception:
+        return None
+    dt = time.perf_counter() - t0
+    return round(frames / dt, 1) if r.returncode == 0 and dt > 0 else None
+
+
+def bench_gpu(progress: Optional[Progress] = None) -> dict:
+    from . import clips as cl
+    ff = cl.ffmpeg_exe()
+    if not ff:
+        return {"score": 0, "skipped": "no_ffmpeg"}
+    if progress:
+        progress("Karta graficzna: kodowanie wideo 1080p…", 0.72)
+    enc = cl.detect_encoder(ff)
+    out: dict = {"encoder": enc, "score": 0}
+    fps = _encode_fps(ff, enc)
+    if fps:
+        out["fps"] = fps
+        out["score"] = round(min(fps, 3000) * 3, 0)
+    if enc != "libx264":
+        if progress:
+            progress("Procesor: kodowanie wideo x264…", 0.88)
+        out["cpu_fps"] = _encode_fps(ff, "libx264", 4)
+    return out
+
+
+def ram_modules() -> list[dict]:
+    """Kości RAM: slot, pojemność, deklarowana i aktualna prędkość (czy działa EXPO/XMP)."""
+    if os.name != "nt":
+        return []
+    try:
+        from . import ps
+        ok, data = ps.run_json("Get-CimInstance Win32_PhysicalMemory | Select-Object BankLabel,DeviceLocator,Capacity,Speed,ConfiguredClockSpeed,"
+                               "Manufacturer,PartNumber | ConvertTo-Json", 20)
+    except Exception:
+        return []
+    if not ok or not data:
+        return []
+    rows = data if isinstance(data, list) else [data]
+    out = []
+    for r in rows:
+        try:
+            out.append({"slot": str(r.get("DeviceLocator") or r.get("BankLabel") or "?"), "gb": round(int(r.get("Capacity") or 0) / 2 ** 30),
+                        "rated": int(r.get("Speed") or 0), "now": int(r.get("ConfiguredClockSpeed") or 0),
+                        "maker": str(r.get("Manufacturer") or "").strip(), "part": str(r.get("PartNumber") or "").strip()})
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def rating(kind: str, value: float) -> str:
+    """Słowna ocena (orientacyjna) - żeby liczba coś mówiła."""
+    scale = {"cpu": (800, 2000, 3500, 5000), "ram": (600, 1000, 1400, 2000), "disk": (300, 1000, 2500, 4000),
+             "gpu": (400, 1000, 2000, 3500)}.get(kind)
+    if not scale or not value:
+        return ""
+    names = ("Podstawowy", "Dobry", "Bardzo dobry", "Świetny", "Topowy")
+    return names[sum(value >= t for t in scale)]
+
+
 # --------------------------------------------------------------------------- opis sprzętu / GPU
 def system_info() -> dict:
     info = {"os": platform.platform(), "cpu": platform.processor() or platform.machine(), "cores": os.cpu_count() or 1,
@@ -159,7 +231,14 @@ def run_all(progress: Optional[Progress] = None, folder: Optional[Path] = None) 
         res["disk"] = bench_disk(folder, progress=progress)
     except OSError as e:
         res["disk"] = {"error": str(e), "score": 0}
-    res["total"] = int(res["cpu"]["score"] + res["ram"]["score"] + res["disk"].get("score", 0))
+    res["total_core"] = int(res["cpu"]["score"] + res["ram"]["score"] + res["disk"].get("score", 0))
+    try:
+        res["gpu"] = bench_gpu(progress)
+    except Exception as e:  # noqa: BLE001
+        log.debug("bench_gpu", exc_info=True)
+        res["gpu"] = {"score": 0, "error": str(e)}
+    res["ram_modules"] = ram_modules()
+    res["total"] = int(res["total_core"] + res["gpu"].get("score", 0))
     res["seconds"] = round(time.time() - t0, 1)
     if progress:
         progress("Gotowe", 1.0)
@@ -195,10 +274,11 @@ def compare(prev: Optional[dict], cur: dict) -> dict:
         return {}
     out = {}
     for k, get in (("cpu", lambda r: r["cpu"]["score"]), ("ram", lambda r: r["ram"]["score"]),
-                   ("disk", lambda r: r["disk"].get("score", 0)), ("total", lambda r: r["total"])):
+                   ("disk", lambda r: r["disk"].get("score", 0)), ("gpu", lambda r: r["gpu"]["score"] or None),
+                   ("total", lambda r: r.get("total_core", r["total"]))):
         try:
             a, b = get(prev), get(cur)
-            if a:
+            if a and b:
                 out[k] = round((b - a) / a * 100, 1)
         except (KeyError, TypeError):
             pass
@@ -208,11 +288,13 @@ def compare(prev: Optional[dict], cur: dict) -> dict:
 def to_text(res: dict) -> str:
     i = res.get("info", {})
     d = res.get("disk", {})
+    g = res.get("gpu") or {}
     lines = [f"Aderis Boost - benchmark {res.get('when', '')}",
              f"Procesor: {i.get('cpu')} ({i.get('cores')})", f"RAM: {i.get('ram_gb')} GB",
              f"Karta graficzna: {', '.join(i.get('gpus') or []) or 'brak danych'}", "",
              f"Procesor: {res['cpu']['score']:.0f} pkt (1 wątek {res['cpu']['single_mbps']} MB/s, wszystkie {res['cpu']['multi_mbps']} MB/s)",
              f"RAM: {res['ram']['score']:.0f} pkt ({res['ram']['gbps']} GB/s)",
              f"Dysk: {d.get('score', 0):.0f} pkt (zapis {d.get('write_mbps')} MB/s, odczyt {d.get('read_mbps')} MB/s, 4K {d.get('iops_4k')} IOPS)",
+             f"Karta graficzna (kodowanie 1080p, {g.get('encoder', '-')}): " + (f"{g.get('fps')} kl./s, {g.get('score'):.0f} pkt" if g.get("fps") else "nie testowano"),
              f"RAZEM: {res['total']} pkt"]
     return "\n".join(lines)

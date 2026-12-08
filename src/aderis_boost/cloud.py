@@ -185,6 +185,27 @@ def me() -> dict:
     return _authed("GET", "/api/app/me")
 
 
+def upload_avatar(png: bytes) -> bool:
+    """Wysyła awatar do konta. False = serwer jeszcze tego nie obsługuje (404/405) - zdjęcie zostaje lokalnie i wyślemy je później."""
+    from . import avatar as av
+    try:
+        _authed("POST", "/api/app/avatar", {"image": av.to_data_url(png)}, timeout=40)
+        return True
+    except CloudError as e:
+        if e.status in (404, 405, 501):
+            return False
+        raise
+
+
+def fetch_remote_avatar() -> Optional[bytes]:
+    """Awatar ustawiony na stronie (jeśli serwer go odsyła w /api/app/me jako data URL)."""
+    from . import avatar as av
+    try:
+        return av.from_data_url(str(me().get("avatar") or ""))
+    except CloudError:
+        return None
+
+
 def device_name() -> str:
     return re.sub(r"[^\w .-]", "", os.environ.get("COMPUTERNAME") or socket.gethostname() or "Komputer")[:40] or "Komputer"
 

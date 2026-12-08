@@ -1,6 +1,6 @@
 """Wersja aplikacji. Podbijaj ją przed każdym wydaniem (tools/release.py bierze ją stąd)."""
 
-VERSION = "4.14.0"
+VERSION = "4.15.0"
 APP_NAME = "Aderis Boost"
 APP_ID = "AderisBoost"
 APP_EXE = "AderisBoostApp.exe"   # exe aplikacji wewnątrz folderu app-X.Y.Z

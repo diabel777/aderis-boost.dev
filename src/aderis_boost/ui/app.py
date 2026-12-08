@@ -136,7 +136,7 @@ class App(ctk.CTk):
 
     # ------------------------------------------------------------------ układ
     def _build_layout(self) -> None:
-        from .pages import (benchmark_page, clips_page, cloud_page, disk_page, antivirus_page, assistant_page, automation_page, backups_page, cleaner_page, dashboard, diagnostics_page,
+        from .pages import (benchmark_page, clips_page, overclock_page, cloud_page, disk_page, antivirus_page, assistant_page, automation_page, backups_page, cleaner_page, dashboard, diagnostics_page,
                             assistant_page, controllers_page, downloads_page, drivers_page, fan_page, games_page, settings_page, speedtest_page, system_page)
         self.page_defs = [
             ("dashboard", "Panel główny", dashboard.DashboardPage),
@@ -149,6 +149,7 @@ class App(ctk.CTk):
             ("speed", "Test internetu", speedtest_page.SpeedPage),
             ("benchmark", "Benchmark", benchmark_page.BenchmarkPage),
             ("clips", "Klipy", clips_page.ClipsPage),
+            ("overclock", "Podkręcanie", overclock_page.OverclockPage),
             ("fan", "Wentylatory", fan_page.FanPage),
             ("controllers", "Pady i kierownice", controllers_page.ControllersPage),
             ("antivirus", "Ochrona", antivirus_page.AntivirusPage),
@@ -284,7 +285,7 @@ class App(ctk.CTk):
         stronę jest natychmiastowe (budowa Gier trwała ponad 2 s). Strona ląduje pod spodem i nie miga."""
         if getattr(self, "_quitting", False):
             return
-        order = ["games", "speed", "benchmark", "clips", "controllers", "cleaner", "system", "fan", "automation", "settings", "backups", "cloud",
+        order = ["games", "speed", "benchmark", "clips", "overclock", "controllers", "cleaner", "system", "fan", "automation", "settings", "backups", "cloud",
                  "disk", "diagnostics", "antivirus", "drivers", "downloads", "assistant"]
         todo = [p for p in order if p not in self._pages and p not in getattr(self, '_pb_failed', set()) and any(d[0] == p for d in self.page_defs)]
         if not todo:

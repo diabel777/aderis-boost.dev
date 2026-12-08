@@ -157,7 +157,7 @@ class SettingsPage(Page):
         w.label(self.acc, "Konto Aderis (chmura i asystent AI)", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 4))
         acc = cloud.load_account()
         if acc:
-            w.label(self.acc, f"Zalogowano jako {acc['nick']}  ({acc['email']})", "body", c.success).pack(fill="x", padx=22)
+            self._avatar_row(acc)
             w.label(self.acc, "Kopie zapasowe, raporty i testy internetu zapisują się same. Wybierz, gdzie mają leżeć - "
                               "na dysku, w chmurze albo w obu miejscach. W chmurze: 3 kopie, 6 testów, 6 raportów i Twoja rozmowa z asystentem. "
                               "Asystent AI jest włączony.", "small", c.muted, wraplength=700).pack(fill="x", padx=22, pady=(2, 6))
@@ -182,6 +182,73 @@ class SettingsPage(Page):
             self.login_btn.pack(side="left")
             self.acc_msg = w.label(self.acc, "", "small", c.muted, wraplength=700)
             self.acc_msg.pack(fill="x", padx=22, pady=(4, 16))
+
+    def _avatar_row(self, acc: dict) -> None:
+        from ... import avatar as av
+        row = ctk.CTkFrame(self.acc, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=(0, 6))
+        self._av_lbl = ctk.CTkLabel(row, text="", width=72, height=72)
+        self._av_lbl.pack(side="left")
+        col = ctk.CTkFrame(row, fg_color="transparent")
+        col.pack(side="left", padx=14)
+        w.label(col, acc["nick"], "heading", c.text, "bold").pack(anchor="w")
+        w.label(col, f"{acc['email']}", "small", c.muted).pack(anchor="w")
+        bt = ctk.CTkFrame(col, fg_color="transparent")
+        bt.pack(anchor="w", pady=(6, 0))
+        w.button(bt, "Zmień zdjęcie", self.avatar_pick, "ghost", height=30, width=130).pack(side="left")
+        w.button(bt, "Usuń", self.avatar_remove, "ghost", height=30, width=70).pack(side="left", padx=6)
+        self._av_draw()
+        if not av.avatar_file().exists():                    # awatar ustawiony wcześniej na stronie
+            from ... import cloud
+
+            def done(png):
+                if png:
+                    av.save_local(png)
+                    self._av_draw()
+            self.app.bg.run(cloud.fetch_remote_avatar, done, lambda e: None)
+
+    def _av_draw(self) -> None:
+        from ... import avatar as av
+        try:
+            im = av.circle(72)
+            if im is None:
+                from PIL import Image, ImageDraw
+                im = Image.new("RGBA", (144, 144), (0, 0, 0, 0))
+                d = ImageDraw.Draw(im)
+                d.ellipse((0, 0, 143, 143), fill=c.accent)
+                im = im.resize((72, 72), Image.LANCZOS)
+            self._av_img = ctk.CTkImage(im, size=(72, 72))
+            self._av_lbl.configure(image=self._av_img)
+        except Exception:
+            pass
+
+    def avatar_pick(self) -> None:
+        from tkinter import filedialog
+        from ... import avatar as av, cloud
+        f = filedialog.askopenfilename(title="Wybierz zdjęcie profilowe", filetypes=[("Obrazy", "*.png *.jpg *.jpeg *.webp *.gif *.bmp")])
+        if not f:
+            return
+
+        def work():
+            png = av.process(f)
+            av.save_local(png)
+            try:
+                return cloud.upload_avatar(png)
+            except cloud.CloudError:
+                return False
+
+        def done(sent):
+            self._av_draw()
+            self.app.settings.set("avatar_pending", not sent)
+            self.app.settings.save()
+            self._acc_say("Zdjęcie zapisane i wysłane do konta." if sent else
+                          "Zdjęcie zapisane w aplikacji. Na koncie pojawi się, gdy strona zacznie obsługiwać awatary.", "ok" if sent else "warn")
+        self.app.bg.run(work, done, lambda e: self._acc_say(str(e), "err"))
+
+    def avatar_remove(self) -> None:
+        from ... import avatar as av
+        av.remove_local()
+        self._av_draw()
 
     def _acc_say(self, text: str, kind: str = "muted") -> None:
         col = {"ok": c.success, "err": c.danger, "warn": c.warning}.get(kind, c.muted)

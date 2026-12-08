@@ -1,6 +1,8 @@
 """Benchmark: jeden przycisk, cztery kafelki (procesor, RAM, dysk, karta graficzna), historia i porównanie z poprzednim testem."""
 from __future__ import annotations
 
+import tkinter as tk
+
 import customtkinter as ctk
 
 from ... import benchmark as bm
@@ -9,9 +11,39 @@ from ..app import Page
 from ..theme import c
 
 
+class RamSticks(tk.Canvas):
+    """Kości RAM jak w prawdziwym komputerze: zielony słupek = zajęta pamięć, pod spodem pojemność i prędkość (EXPO/XMP)."""
+
+    def __init__(self, master, **kw):
+        super().__init__(master, height=170, bg=c.card, highlightthickness=0, **kw)
+
+    def show(self, mods: list, used_frac: float) -> None:
+        self.delete("all")
+        if not mods:
+            self.create_text(10, 80, anchor="w", fill=c.muted, font=("Segoe UI", 10), text="Brak danych o kościach (dostępne w Windows).")
+            return
+        x = 10
+        for m in mods[:8]:
+            self.create_text(x + 35, 10, text=m["slot"][-8:], fill=c.muted, font=("Segoe UI", 8))
+            self.create_rectangle(x, 22, x + 70, 122, outline=theme_line(), fill="#111318")
+            h = int(96 * max(0.0, min(1.0, used_frac)))
+            self.create_rectangle(x + 2, 120 - h, x + 68, 120, outline="", fill="#6dbb2b")
+            for i in range(14):
+                self.create_rectangle(x + 4 + i * 4.6, 128, x + 7 + i * 4.6, 132, outline="", fill="#d9a21b")
+            now, rated = m.get("now") or 0, m.get("rated") or 0
+            slow = bool(now and rated and now + 50 < rated)
+            self.create_text(x + 35, 146, text=f"{m['gb']} GB", fill=c.text, font=("Segoe UI", 9, "bold"))
+            self.create_text(x + 35, 162, text=(f"{now} MT/s" if now else "?"), fill=(c.warning if slow else c.muted), font=("Segoe UI", 8))
+            x += 90
+
+
+def theme_line() -> str:
+    return theme.blend(c.card, "#FFFFFF", 0.25)
+
+
 class BenchmarkPage(Page):
     title = "Benchmark"
-    subtitle = "Szybki test procesora, RAM, dysku i karty graficznej (ok. 20 s). Porównuj wyniki przed i po optymalizacji."
+    subtitle = "Szybki test procesora, RAM, dysku i karty graficznej (ok. 30 s). Porównuj wyniki przed i po optymalizacji."
 
     def __init__(self, master, app):
         super().__init__(master, app)
@@ -54,10 +86,19 @@ class BenchmarkPage(Page):
             w.label(card, name, "body", c.muted, "bold").pack(fill="x", padx=16, pady=(14, 0))
             big = w.label(card, "—", "title", c.text, "bold")
             big.pack(fill="x", padx=16)
-            sub = w.label(card, "", "small", c.muted, wraplength=170, justify="left")
+            sub = w.label(card, "", "small", c.muted, wraplength=230, justify="left")
             sub.pack(fill="x", padx=16, pady=(0, 14))
             self.tile[key] = (big, sub)
+            if key == "gpu":
+                self.gpu_btn = w.button(card, "Pobierz moduł wideo", self._get_video_module, "ghost", height=30)
 
+        self.ramcard = w.card(self.body)
+        self.ramcard.pack(fill="x", pady=(14, 0))
+        w.label(self.ramcard, "Kości pamięci", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(16, 0))
+        self.ram_note = w.label(self.ramcard, "", "small", c.muted, wraplength=720, justify="left")
+        self.ram_note.pack(fill="x", padx=22, pady=(0, 4))
+        self.sticks = RamSticks(self.ramcard)
+        self.sticks.pack(fill="x", padx=22, pady=(0, 14))
         self.total = w.card(self.body)
         self.total.pack(fill="x", pady=(14, 0))
         self.total_lbl = w.label(self.total, "Wynik łączny: —", "heading", c.text, "bold")
@@ -102,6 +143,29 @@ class BenchmarkPage(Page):
             self.state.configure(text="Test nie powiódł się: " + str(e))
         self.app.bg.run(work, done, fail)
 
+    def _ram_used(self) -> float:
+        try:
+            import psutil  # type: ignore
+            return psutil.virtual_memory().percent / 100
+        except Exception:
+            return 0.5
+
+    def _get_video_module(self) -> None:
+        from ... import clips as cl
+        self.gpu_btn.configure(state="disabled", text="Pobieram…")
+
+        def prog(msg, frac):
+            self.app.bg.call(lambda: self.state.configure(text=msg))
+
+        def done(_):
+            self.gpu_btn.configure(state="normal", text="Pobierz moduł wideo")
+            self.app.toast.show("Moduł gotowy - uruchom benchmark ponownie.", "ok")
+
+        def fail(e):
+            self.gpu_btn.configure(state="normal", text="Pobierz moduł wideo")
+            self.app.toast.show("Nie udało się pobrać: " + str(e), "err", 5000)
+        self.app.bg.run(lambda: cl.install_ffmpeg(prog), done, fail)
+
     def _show(self, r: dict, prev) -> None:
         self.last = r
         cmp = bm.compare(prev, r)
@@ -109,20 +173,35 @@ class BenchmarkPage(Page):
         def delta(k):
             return ("" if k not in cmp else f"   {'+' if cmp[k] >= 0 else ''}{cmp[k]}% vs poprzedni")
         t = self.tile
+        rt = bm.rating
         t["cpu"][0].configure(text=f"{r['cpu']['score']:.0f}")
-        t["cpu"][1].configure(text=f"1 wątek {r['cpu']['single_mbps']:.0f} MB/s\nwszystkie {r['cpu']['multi_mbps']:.0f} MB/s{delta('cpu')}")
+        t["cpu"][1].configure(text=f"{rt('cpu', r['cpu']['score'])}\n1 wątek {r['cpu']['single_mbps']:.0f} MB/s\nwszystkie {r['cpu']['multi_mbps']:.0f} MB/s{delta('cpu')}")
         t["ram"][0].configure(text=f"{r['ram']['score']:.0f}")
-        t["ram"][1].configure(text=f"{r['ram']['gbps']} GB/s{delta('ram')}")
+        t["ram"][1].configure(text=f"{rt('ram', r['ram']['score'])}\n{r['ram']['gbps']} GB/s{delta('ram')}")
         d = r["disk"]
         t["disk"][0].configure(text=f"{d.get('score', 0):.0f}")
-        t["disk"][1].configure(text=(f"zapis {d.get('write_mbps')} MB/s\nodczyt {d.get('read_mbps')} MB/s{delta('disk')}" if "error" not in d else d["error"]))
-        g = r["info"].get("gpu_detail")
-        gl = r["info"].get("gpus") or []
-        t["gpu"][0].configure(text="info")
-        if g:
-            t["gpu"][1].configure(text=f"{g['name']}\n{g.get('vram_gb') or '?'} GB • {g.get('core_mhz') or '?'} MHz • {g.get('temp') or '?'}°C")
+        t["disk"][1].configure(text=(f"{rt('disk', d.get('score', 0))}\nzapis {d.get('write_mbps')} MB/s\nodczyt {d.get('read_mbps')} MB/s\n4K {d.get('iops_4k', 0):.0f} IOPS{delta('disk')}"
+                                     if "error" not in d else d["error"]))
+        g = r.get("gpu") or {}
+        gd = r["info"].get("gpu_detail")
+        name = (gd or {}).get("name") or ", ".join(r["info"].get("gpus") or []) or "brak danych"
+        extra = f"\n{gd.get('vram_gb') or '?'} GB • {gd.get('core_mhz') or '?'} MHz • {gd.get('temp') or '?'}°C" if gd else ""
+        if g.get("fps"):
+            t["gpu"][0].configure(text=f"{g['score']:.0f}")
+            cpu_fps = f" (procesor: {g['cpu_fps']:.0f})" if g.get("cpu_fps") else ""
+            t["gpu"][1].configure(text=f"{rt('gpu', g['score'])}\n{name}\nkodowanie 1080p: {g['fps']:.0f} kl./s{cpu_fps}{extra}{delta('gpu')}")
+            self.gpu_btn.pack_forget()
         else:
-            t["gpu"][1].configure(text=(", ".join(gl) or "brak danych") + "\nTest wydajności GPU wymagałby sterownika/gry - pomijam.")
+            t["gpu"][0].configure(text="—")
+            t["gpu"][1].configure(text=f"{name}{extra}\nTest karty wymaga modułu wideo (jednorazowo ok. 150 MB).")
+            self.gpu_btn.pack(fill="x", padx=16, pady=(0, 12))
+        self.sticks.show(r.get("ram_modules") or [], self._ram_used())
+        mods = r.get("ram_modules") or []
+        slow = [m for m in mods if m.get("now") and m.get("rated") and m["now"] + 50 < m["rated"]]
+        self.ram_note.configure(text=(f"Uwaga: pamięć pracuje wolniej ({slow[0]['now']} MT/s) niż deklaruje ({slow[0]['rated']} MT/s). "
+                                      "Włącz profil EXPO / XMP w BIOS-ie - to darmowe, odczuwalne przyspieszenie." if slow else
+                                      "Pamięć pracuje z deklarowaną prędkością." if mods else ""),
+                                text_color=(c.warning if slow else c.muted))
         self.total_lbl.configure(text=f"Wynik łączny: {r['total']} pkt   {('(' + ('+' if cmp.get('total', 0) >= 0 else '') + str(cmp['total']) + '% vs poprzedni)') if 'total' in cmp else ''}")
         i = r["info"]
         self.sys_lbl.configure(text=f"{i.get('cpu')} • {i.get('cores')} • RAM {i.get('ram_gb')} GB • {r['when']}")
@@ -139,7 +218,7 @@ class BenchmarkPage(Page):
             row = ctk.CTkFrame(self.hist, fg_color="transparent")
             row.pack(fill="x", padx=22, pady=2)
             w.label(row, r.get("when", ""), "small", c.muted, width=130).pack(side="left")
-            w.label(row, f"CPU {r['cpu']['score']:.0f}   RAM {r['ram']['score']:.0f}   Dysk {r['disk'].get('score', 0):.0f}", "small", c.text).pack(side="left", padx=10)
+            w.label(row, f"CPU {r['cpu']['score']:.0f}   RAM {r['ram']['score']:.0f}   Dysk {r['disk'].get('score', 0):.0f}" + (f"   GPU {r['gpu']['score']:.0f}" if r.get('gpu', {}).get('score') else ''), "small", c.text).pack(side="left", padx=10)
             w.label(row, f"{r['total']} pkt", "body", c.accent, "bold").pack(side="right")
         w.label(self.hist, "", "small", c.muted).pack(pady=(0, 8))
 

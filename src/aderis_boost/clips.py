@@ -34,6 +34,11 @@ MAX_ZIP = 400 * 1024 * 1024
 SEG_SECONDS = 5
 
 ENCODERS = ("h264_nvenc", "h264_amf", "h264_qsv", "libx264")
+ENCODERS_BY = {"h264": ENCODERS, "hevc": ("hevc_nvenc", "hevc_amf", "hevc_qsv", "libx265")}
+
+
+def is_hevc(enc: str) -> bool:
+    return "hevc" in enc or "265" in enc
 QUALITY = {"low": ("6M", 28), "normal": ("12M", 24), "high": ("20M", 20)}
 
 
@@ -42,12 +47,21 @@ def tools_dir() -> Path:
     return paths.install_root() / "tools" / "ffmpeg"
 
 
+_folder: Optional[Path] = None
+
+
+def set_folder(path: str) -> None:
+    """Własny folder na klipy (z ustawień). Pusty tekst = domyślny."""
+    global _folder
+    _folder = Path(path) if path else None
+
+
 def clips_dir() -> Path:
-    return paths.install_root() / "Clips"
+    return _folder or (paths.install_root() / "Clips")
 
 
 def thumbs_dir() -> Path:
-    return clips_dir() / ".thumbs"
+    return paths.install_root() / "ClipThumbs"
 
 
 def buffer_dir() -> Path:
@@ -121,19 +135,29 @@ def encoder_args(enc: str, quality: str = "normal") -> list:
         return ["-c:v", "h264_amf", "-quality", "speed", "-rc", "vbr_peak", "-b:v", br]
     if enc == "h264_qsv":
         return ["-c:v", "h264_qsv", "-preset", "veryfast", "-b:v", br]
+    if enc == "hevc_nvenc":
+        return ["-c:v", "hevc_nvenc", "-preset", "p3", "-rc", "vbr", "-cq", str(crf), "-b:v", br, "-maxrate", br]
+    if enc == "hevc_amf":
+        return ["-c:v", "hevc_amf", "-quality", "speed", "-rc", "vbr_peak", "-b:v", br]
+    if enc == "hevc_qsv":
+        return ["-c:v", "hevc_qsv", "-preset", "veryfast", "-b:v", br]
+    if enc == "libx265":
+        return ["-c:v", "libx265", "-preset", "ultrafast", "-crf", str(crf + 4)]
     return ["-c:v", "libx264", "-preset", "ultrafast", "-crf", str(crf + 2), "-tune", "zerolatency"]
 
 
-def detect_encoder(ffmpeg: Path) -> str:
-    """Pierwszy koder, który naprawdę działa na tym komputerze (krótki test kodowania)."""
+def detect_encoder(ffmpeg: Path, codec: str = "h264") -> str:
+    """Pierwszy koder danego kodeka, który naprawdę działa na tym komputerze (krótki test kodowania)."""
+    cands = ENCODERS_BY.get(codec, ENCODERS)
+    soft = cands[-1]
     try:
         listed = _run([ffmpeg, "-hide_banner", "-encoders"], 20).stdout
     except Exception:
-        return "libx264"
-    for enc in ENCODERS:
+        return soft
+    for enc in cands:
         if enc not in listed:
             continue
-        if enc == "libx264":
+        if enc == soft:
             return enc
         try:
             r = _run([ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=640x360:d=0.3:r=30",
@@ -142,12 +166,38 @@ def detect_encoder(ffmpeg: Path) -> str:
                 return enc
         except Exception:
             continue
-    return "libx264"
+    return soft
+
+
+# --------------------------------------------------------------------------- ekrany
+def monitors() -> list[dict]:
+    """Lista ekranów (Windows): [{'name','x','y','w','h','primary'}]. Pusta poza Windowsem."""
+    if not NT:
+        return []
+    import ctypes
+    from ctypes import wintypes
+    out: list[dict] = []
+    Proc = ctypes.WINFUNCTYPE(ctypes.c_int, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+
+    def cb(_h, _dc, rect, _l):
+        r = rect.contents
+        out.append({"x": r.left, "y": r.top, "w": r.right - r.left, "h": r.bottom - r.top, "primary": r.left == 0 and r.top == 0})
+        return 1
+    try:
+        ctypes.windll.user32.EnumDisplayMonitors(None, None, Proc(cb), 0)
+    except Exception:
+        return []
+    for i, m in enumerate(out, 1):
+        m["name"] = f"Ekran {i} ({m['w']}x{m['h']})" + (" - główny" if m["primary"] else "")
+    return out
 
 
 # --------------------------------------------------------------------------- budowanie poleceń
-def capture_input(fps: int = 30, source: str = "desktop", draw_mouse: bool = False) -> list:
-    return ["-f", "gdigrab", "-framerate", str(fps), "-draw_mouse", "1" if draw_mouse else "0", "-i", source]
+def capture_input(fps: int = 30, source: str = "desktop", draw_mouse: bool = False, rect: Optional[dict] = None) -> list:
+    cmd = ["-f", "gdigrab", "-framerate", str(fps), "-draw_mouse", "1" if draw_mouse else "0"]
+    if rect:                                                # jeden z kilku ekranów
+        cmd += ["-offset_x", str(rect["x"]), "-offset_y", str(rect["y"]), "-video_size", f"{rect['w']}x{rect['h']}"]
+    return cmd + ["-i", source]
 
 
 def replay_command(ffmpeg: Path, outdir: Path, enc: str, *, fps: int = 30, seconds: int = 60, quality: str = "normal",
@@ -179,6 +229,8 @@ def record_command(ffmpeg: Path, out: Path, enc: str, *, fps: int = 30, quality:
     cmd += encoder_args(enc, quality) + ["-pix_fmt", "yuv420p", "-g", str(fps * 2)]
     if audio:
         cmd += ["-c:a", "aac", "-b:a", "160k"]
+    if is_hevc(enc):
+        cmd += ["-tag:v", "hvc1"]
     cmd += ["-movflags", "+faststart", str(out)]
     return cmd
 
@@ -194,7 +246,7 @@ def concat_list(segs: list[Path]) -> str:
     return "".join("file '" + str(p).replace("\\", "/").replace("'", r"'\''") + "'\n" for p in segs)
 
 
-def save_replay(ffmpeg: Path, outdir: Path, out: Path, seconds: int, has_audio: bool = False) -> Path:
+def save_replay(ffmpeg: Path, outdir: Path, out: Path, seconds: int, has_audio: bool = False, hevc: bool = False) -> Path:
     files = [(p, p.stat().st_mtime) for p in Path(outdir).glob("seg*.ts") if p.stat().st_size > 0]
     segs = pick_segments(files, seconds)
     if not segs:
@@ -205,6 +257,8 @@ def save_replay(ffmpeg: Path, outdir: Path, out: Path, seconds: int, has_audio: 
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy"]
     if has_audio:
         cmd += ["-bsf:a", "aac_adtstoasc"]
+    if hevc:
+        cmd += ["-tag:v", "hvc1"]
     cmd += ["-movflags", "+faststart", out]
     r = _run(cmd, 120)
     if r.returncode != 0 or not out.exists():
@@ -235,6 +289,79 @@ def trim(ffmpeg: Path, src: Path, out: Path, start: float, end: float, exact: bo
     return out
 
 
+def atempo_chain(speed: float) -> str:
+    """atempo przyjmuje 0.5-2.0 na raz, więc większe/mniejsze tempo łączymy w łańcuch."""
+    parts, sp = [], float(speed)
+    while sp > 2.0:
+        parts.append("atempo=2.0")
+        sp /= 2.0
+    while sp < 0.5:
+        parts.append("atempo=0.5")
+        sp /= 0.5
+    parts.append(f"atempo={sp:.4f}")
+    return ",".join(parts)
+
+
+def edit_command(ffmpeg: Path, src: Path, out: Path, start: float, end: float, *, speed: float = 1.0, height: int = 0,
+                 mute: bool = False, volume: float = 1.0, fmt: str = "mp4", enc: str = "libx264", quality: str = "normal",
+                 has_audio: bool = True, exact: bool = False) -> list:
+    """Jedno polecenie eksportu: przycięcie + tempo + rozmiar + dźwięk + format (MP4 / GIF)."""
+    speed = max(0.25, min(4.0, float(speed)))
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{max(0.0, start):.3f}", "-to", f"{end:.3f}", "-i", src]
+    vf = []
+    if speed != 1.0:
+        vf.append(f"setpts=PTS/{speed:.4f}")
+    if fmt == "gif":
+        vf.append("fps=15")
+        vf.append(f"scale=-2:{min(int(height) or 480, 480)}:flags=lanczos")
+        vf.append("split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse")
+        return cmd + ["-vf", ",".join(vf[:-1]) + "," + vf[-1], "-an", "-loop", "0", out]
+    if height:
+        vf.append(f"scale=-2:{int(height)}")
+    plain = (speed == 1.0 and not height and volume == 1.0 and not exact)
+    if plain:
+        cmd += ["-c", "copy"] + (["-an"] if mute else [])
+    else:
+        if vf:
+            cmd += ["-vf", ",".join(vf)]
+        cmd += encoder_args(enc, quality) + ["-pix_fmt", "yuv420p"]
+        if mute or not has_audio:
+            cmd += ["-an"]
+        else:
+            af = []
+            if speed != 1.0:
+                af.append(atempo_chain(speed))
+            if volume != 1.0:
+                af.append(f"volume={volume:.2f}")
+            if af:
+                cmd += ["-af", ",".join(af)]
+            cmd += ["-c:a", "aac", "-b:a", "160k"]
+    if is_hevc(enc) and not plain:
+        cmd += ["-tag:v", "hvc1"]
+    return cmd + ["-movflags", "+faststart", out]
+
+
+def export(ffmpeg: Path, src: Path, out: Path, start: float, end: float, **kw) -> Path:
+    if end - start < 0.2:
+        raise RuntimeError("Zaznaczony fragment jest za krótki.")
+    kw.setdefault("has_audio", has_audio(ffmpeg, src))
+    r = _run(edit_command(ffmpeg, src, out, start, end, **kw), 1800)
+    if r.returncode != 0 or not out.exists():
+        raise RuntimeError("Eksport nie powiódł się: " + (r.stderr or "")[-300:])
+    return out
+
+
+def has_audio(ffmpeg: Path, f: Path) -> bool:
+    return bool(re.search(r"Stream #\d+:\d+.*Audio:", _run([ffmpeg, "-hide_banner", "-i", f], 30).stderr or ""))
+
+
+def save_frame(ffmpeg: Path, src: Path, t: float, out: Path) -> Path:
+    r = _run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{max(0.0, t):.3f}", "-i", src, "-frames:v", "1", out], 30)
+    if r.returncode != 0 or not out.exists():
+        raise RuntimeError("Nie udało się zapisać klatki.")
+    return out
+
+
 # --------------------------------------------------------------------------- biblioteka
 def probe_duration(ffmpeg: Path, f: Path) -> float:
     r = _run([ffmpeg, "-hide_banner", "-i", f], 30)
@@ -255,7 +382,7 @@ def list_clips() -> list[Path]:
     d = clips_dir()
     if not d.is_dir():
         return []
-    return sorted((p for p in d.iterdir() if p.suffix.lower() in (".mp4", ".mkv") and not p.name.startswith(".")),
+    return sorted((p for p in d.iterdir() if p.suffix.lower() in (".mp4", ".mkv", ".gif") and not p.name.startswith(".")),
                   key=lambda p: p.stat().st_mtime, reverse=True)
 
 
@@ -270,6 +397,37 @@ def delete_clip(f: Path) -> None:
         raise RuntimeError("To nie jest klip z biblioteki.")
     f.unlink(missing_ok=True)
     (thumbs_dir() / (f.stem + ".jpg")).unlink(missing_ok=True)
+
+
+def rename_clip(f: Path, new_name: str) -> Path:
+    f = Path(f)
+    safe = re.sub(r'[\\/:*?"<>|]', "", new_name).strip().strip(".")[:80]
+    if not safe:
+        raise RuntimeError("Podaj nazwę klipu.")
+    dest = f.with_name(safe + f.suffix)
+    if dest.exists() and dest != f:
+        raise RuntimeError("Klip o takiej nazwie już istnieje.")
+    f.rename(dest)
+    old = thumbs_dir() / (f.stem + ".jpg")
+    if old.exists():
+        old.unlink(missing_ok=True)
+    return dest
+
+
+def prune(max_gb: float) -> list[str]:
+    """Usuwa najstarsze klipy, gdy biblioteka przekracza limit. 0 = bez limitu. Zwraca nazwy usuniętych."""
+    removed: list[str] = []
+    if not max_gb:
+        return removed
+    limit = int(max_gb * 2 ** 30)
+    files = sorted(list_clips(), key=lambda p: p.stat().st_mtime)        # od najstarszych
+    total = sum(p.stat().st_size for p in files)
+    while files and total > limit and len(files) > 1:
+        f = files.pop(0)
+        total -= f.stat().st_size
+        removed.append(f.name)
+        delete_clip(f)
+    return removed
 
 
 def disk_usage() -> int:
@@ -355,7 +513,7 @@ class Recorder:
         if self.running:
             return
         self.cfg, self.mode, self.error = dict(cfg), mode, ""
-        self.enc = cfg.get("encoder") or detect_encoder(ff)
+        self.enc = cfg.get("encoder") or detect_encoder(ff, cfg.get("codec", "h264"))
         kw = dict(fps=cfg.get("fps", 30), quality=cfg.get("quality", "normal"), height=cfg.get("height", 0),
                   source=cfg.get("source", "desktop"), audio=cfg.get("audio", ""), input_args=cfg.get("input_args"))
         if mode == "replay":
@@ -374,9 +532,9 @@ class Recorder:
         if self.proc.poll() is not None:                      # padło od razu (np. zły koder) - spróbuj procesorem
             err = (self.proc.stderr.read() or b"").decode("utf-8", "replace")[-400:]
             self.proc = None
-            if self.enc != "libx264":
+            if not self.enc.startswith("lib"):
                 log.warning("Koder %s nie działa (%s) - przełączam na procesor", self.enc, err)
-                self.cfg["encoder"] = "libx264"
+                self.cfg["encoder"] = ENCODERS_BY.get(cfg.get("codec", "h264"), ENCODERS)[-1]
                 return self.start(mode, self.cfg)
             raise RuntimeError("Nagrywanie nie wystartowało: " + err)
 
@@ -402,7 +560,7 @@ class Recorder:
         ff = ffmpeg_exe()
         if not ff or self.mode != "replay" or not self.running:
             raise RuntimeError("Powtórka nie jest włączona.")
-        return save_replay(ff, buffer_dir(), new_clip_path("Powtórka"), self.cfg.get("seconds", 60), bool(self.cfg.get("audio")))
+        return save_replay(ff, buffer_dir(), new_clip_path("Powtórka"), self.cfg.get("seconds", 60), bool(self.cfg.get("audio")), is_hevc(self.enc))
 
 
 # --------------------------------------------------------------------------- skróty klawiszowe (RegisterHotKey - zwykłe API okna)
@@ -420,6 +578,10 @@ def parse_hotkey(text: str) -> Optional[tuple[int, int]]:
         elif len(part) == 1 and part.isalnum():
             vk = ord(part)
     return (mods, vk) if vk else None
+
+
+def format_hotkey(mods: int, key: str) -> str:
+    return "+".join([n.title() if n != "CTRL" else "Ctrl" for n, v in MODS.items() if mods & v] + [key.upper() if len(key) == 1 else key.upper()])
 
 
 class Hotkeys:

@@ -1,4 +1,4 @@
-"""Klipy: powtórka ostatnich sekund (jak w konsolach), nagrywanie, biblioteka, odtwarzacz i przycinanie - wszystko w aplikacji."""
+"""Klipy: powtórka ostatnich sekund, nagrywanie, biblioteka z edytorem (przycinanie, tempo, rozmiar, dźwięk, GIF) i ustawienia."""
 from __future__ import annotations
 
 import logging
@@ -8,7 +8,7 @@ from pathlib import Path
 import customtkinter as ctk
 
 from ... import clips as cl
-from .. import widgets as w
+from .. import theme, widgets as w
 from ..app import Page
 from ..theme import c
 
@@ -16,10 +16,19 @@ log = logging.getLogger(__name__)
 
 _state = {"rec": cl.Recorder(), "hk": None, "app": None}       # wspólne dla całej aplikacji (przeżywa przeładowanie strony)
 
-LENGTHS = {"30 s": 30, "60 s": 60, "2 min": 120, "3 min": 180}
+LENGTHS = {"30 s": 30, "60 s": 60, "2 min": 120, "3 min": 180, "5 min": 300}
 QUALS = {"Oszczędna": "low", "Normalna": "normal", "Najlepsza": "high"}
-RES = {"Jak ekran": 0, "1080p": 1080, "720p": 720}
+RES = {"Jak ekran": 0, "1080p": 1080, "720p": 720, "480p": 480}
 FPSES = {"30 FPS": 30, "60 FPS": 60}
+CODECS = {"H.264 (zgodny wszędzie)": "h264", "HEVC (mniejsze pliki)": "hevc"}
+LIMITS = {"Bez limitu": 0, "5 GB": 5, "10 GB": 10, "20 GB": 20, "50 GB": 50}
+PRESETS = {"Płynna gra": {"fps": 60, "height": 1080, "quality": "normal"},
+           "Mała waga": {"fps": 30, "height": 720, "quality": "low"},
+           "Najlepsza jakość": {"fps": 60, "height": 0, "quality": "high"}}
+SPEEDS = {"0,5x": 0.5, "1x": 1.0, "1,5x": 1.5, "2x": 2.0, "4x": 4.0}
+EXPORT_RES = {"Jak oryginał": 0, "1080p": 1080, "720p": 720, "480p": 480}
+VOLUMES = {"Bez zmian": 1.0, "50%": 0.5, "150%": 1.5, "Wyciszony": 0.0}
+DEFAULT_HK = {"hk_save": "F9", "hk_rec": "F10"}
 
 
 def _fmt(t: float) -> str:
@@ -27,10 +36,22 @@ def _fmt(t: float) -> str:
     return f"{t // 60}:{t % 60:02d}"
 
 
+def _settings(app) -> dict:
+    return dict(app.settings.get("clips") or {})
+
+
 def _cfg(app) -> dict:
-    s = app.settings.get("clips") or {}
-    return {"seconds": s.get("seconds", 60), "quality": s.get("quality", "normal"), "height": s.get("height", 1080),
-            "fps": s.get("fps", 30), "audio": s.get("audio", ""), "replay": s.get("replay", False)}
+    s = _settings(app)
+    cl.set_folder(s.get("folder", ""))
+    fps = s.get("fps", 30)
+    rect = None
+    mon = s.get("monitor", "")
+    if mon:
+        rect = next((m for m in cl.monitors() if m["name"] == mon), None)
+    return {"seconds": s.get("seconds", 60), "quality": s.get("quality", "normal"), "height": s.get("height", 1080), "fps": fps,
+            "audio": s.get("audio", ""), "replay": s.get("replay", False), "codec": s.get("codec", "h264"),
+            "limit_gb": s.get("limit_gb", 0), "hk_save": s.get("hk_save", DEFAULT_HK["hk_save"]), "hk_rec": s.get("hk_rec", DEFAULT_HK["hk_rec"]),
+            "input_args": cl.capture_input(fps, "desktop", bool(s.get("cursor", False)), rect)}
 
 
 def _toast(msg: str, kind: str = "ok") -> None:
@@ -39,86 +60,173 @@ def _toast(msg: str, kind: str = "ok") -> None:
         app.bg.call(lambda: app.toast.show(msg, kind, 4000))
 
 
+def _refresh_page() -> None:
+    app = _state["app"]
+    pg = app._pages.get("clips") if app else None
+    if pg:
+        app.bg.call(pg.refresh)
+
+
+def _after_save() -> None:
+    try:
+        gone = cl.prune(_cfg(_state["app"])["limit_gb"])
+        if gone:
+            _toast(f"Limit miejsca: usunięto {len(gone)} najstarszych klipów.", "info")
+    except Exception:
+        log.debug("prune", exc_info=True)
+
+
 def _hk_save() -> None:
     try:
         p = _state["rec"].save_replay()
         _toast(f"Zapisano klip: {p.name}")
-        app = _state["app"]
-        pg = app._pages.get("clips") if app else None
-        if pg:
-            app.bg.call(pg.refresh)
+        _after_save()
+        _refresh_page()
     except Exception as e:  # noqa: BLE001
         _toast(str(e), "warn")
 
 
 def _hk_record() -> None:
-    rec = _state["rec"]
-    app = _state["app"]
+    rec, app = _state["rec"], _state["app"]
     try:
         if rec.running and rec.mode == "record":
             out = rec.stop()
             _toast("Nagranie zapisane" + (f": {out.name}" if out else ""))
+            _after_save()
         elif not rec.running:
-            rec.start("record", {**_cfg(app)})
-            _toast("Nagrywanie rozpoczęte (F10 - stop)", "info")
+            rec.start("record", _cfg(app))
+            _toast("Nagrywanie rozpoczęte", "info")
         else:
             _toast("Najpierw wyłącz powtórkę (nie da się obu naraz).", "warn")
-        pg = app._pages.get("clips")
-        if pg:
-            app.bg.call(pg.refresh)
+        _refresh_page()
     except Exception as e:  # noqa: BLE001
         _toast(str(e), "err")
 
 
-def _ensure_hotkeys() -> None:
+def _ensure_hotkeys(restart: bool = False) -> None:
+    if restart and _state["hk"] is not None:
+        _state["hk"].stop()
+        _state["hk"] = None
     if _state["hk"] is None:
-        _state["hk"] = cl.Hotkeys({"F9": _hk_save, "F10": _hk_record})
+        cfg = _cfg(_state["app"])
+        _state["hk"] = cl.Hotkeys({cfg["hk_save"]: _hk_save, cfg["hk_rec"]: _hk_record})
         _state["hk"].start()
+
+
+class Timeline(tk.Canvas):
+    """Oś czasu: klik = przewiń, przeciąganie uchwytów = zaznaczenie fragmentu do wycięcia."""
+
+    PAD = 12
+
+    def __init__(self, master, on_seek, on_range, **kw):
+        super().__init__(master, height=58, bg=c.card, highlightthickness=0, **kw)
+        self.on_seek, self.on_range = on_seek, on_range
+        self.dur, self.a, self.b, self.pos = 1.0, 0.0, 1.0, 0.0
+        self._drag = None
+        self.bind("<Button-1>", self._down)
+        self.bind("<B1-Motion>", self._move)
+        self.bind("<ButtonRelease-1>", self._up)
+        self.bind("<Configure>", lambda _e: self.redraw())
+
+    def set(self, dur: float, a: float, b: float, pos: float) -> None:
+        self.dur, self.a, self.b, self.pos = max(0.1, dur), a, b, pos
+        self.redraw()
+
+    def _x(self, t: float) -> float:
+        return self.PAD + (max(self.winfo_width(), 100) - 2 * self.PAD) * t / self.dur
+
+    def _t(self, x: float) -> float:
+        return max(0.0, min(self.dur, (x - self.PAD) / max(1, self.winfo_width() - 2 * self.PAD) * self.dur))
+
+    def redraw(self) -> None:
+        self.delete("all")
+        wd = max(self.winfo_width(), 100)
+        self.create_rectangle(self.PAD, 22, wd - self.PAD, 36, fill=theme.blend(c.card, "#FFFFFF", 0.12), outline="")
+        self.create_rectangle(self._x(self.a), 22, self._x(self.b), 36, fill=c.accent, outline="")
+        for t, tag in ((self.a, "a"), (self.b, "b")):
+            x = self._x(t)
+            self.create_rectangle(x - 4, 16, x + 4, 42, fill="#FFFFFF", outline="", tags=tag)
+        x = self._x(self.pos)
+        self.create_line(x, 8, x, 50, fill="#FF4D6D", width=2)
+        self.create_text(self._x(self.a), 52, text=_fmt(self.a), fill=c.muted, font=("Segoe UI", 8))
+        self.create_text(self._x(self.b), 52, text=_fmt(self.b), fill=c.muted, font=("Segoe UI", 8))
+
+    def _down(self, e) -> None:
+        if abs(e.x - self._x(self.a)) < 9:
+            self._drag = "a"
+        elif abs(e.x - self._x(self.b)) < 9:
+            self._drag = "b"
+        else:
+            self._drag = "seek"
+            self.on_seek(self._t(e.x))
+
+    def _move(self, e) -> None:
+        t = self._t(e.x)
+        if self._drag == "a":
+            self.a = min(t, self.b - 0.3)
+        elif self._drag == "b":
+            self.b = max(t, self.a + 0.3)
+        elif self._drag == "seek":
+            self.pos = t
+        self.redraw()
+
+    def _up(self, e) -> None:
+        if self._drag in ("a", "b"):
+            self.on_range(self.a, self.b)
+        elif self._drag == "seek":
+            self.on_seek(self._t(e.x))
+        self._drag = None
 
 
 class ClipsPage(Page):
     title = "Klipy"
-    subtitle = "Powtórka ostatnich sekund, nagrywanie, oglądanie i przycinanie klipów - bez wychodzenia z aplikacji."
+    subtitle = "Powtórka ostatnich sekund, nagrywanie, oglądanie i edytowanie klipów - bez wychodzenia z aplikacji."
 
     def __init__(self, master, app):
         super().__init__(master, app)
         _state["app"] = app
         self.rec: cl.Recorder = _state["rec"]
-        self.body = w.scroll_frame(self)
-        self.body.pack(fill="both", expand=True)
         self.player: cl.FramePlayer | None = None
         self.cur: Path | None = None
-        self.dur = 0.0
-        self.pos = 0.0
-        self.mark_a = 0.0
-        self.mark_b = 0.0
+        self.dur = self.pos = self.mark_a = self.mark_b = 0.0
         self._latest = None
         self._img = None
         self._playing = False
-        self._build()
-        self.refresh()
+        self._dragging = False
+        cl.set_folder(_settings(app).get("folder", ""))
+        self.setup = w.card(self)
+        self.setup.pack(fill="x")
+        self.tabs = ctk.CTkSegmentedButton(self, values=["Nagrywanie", "Biblioteka", "Ustawienia"], command=self._tab, height=36)
+        self.tabs.pack(fill="x", pady=(0, 10))
+        self.stack = ctk.CTkFrame(self, fg_color="transparent")
+        self.stack.pack(fill="both", expand=True)
+        self.frames = {}
+        for name in ("Nagrywanie", "Biblioteka", "Ustawienia"):
+            f = w.scroll_frame(self.stack)
+            self.frames[name] = f
+        self._build_setup()
+        self._build_rec()
+        self._build_lib()
+        self._build_settings()
+        self.tabs.set("Nagrywanie")
+        self._tab("Nagrywanie")
         self.after(100, self._tick)
 
-    # ------------------------------------------------------------------ budowa
-    def _build(self) -> None:
-        self.setup = w.card(self.body)
-        self.setup.pack(fill="x")
-        self.ctrl = w.card(self.body)
-        self.ctrl.pack(fill="x", pady=(14, 0))
-        self.viewer = w.card(self.body)
-        self.lib = w.card(self.body)
-        self.lib.pack(fill="x", pady=(14, 20))
-        self._build_setup()
-        self._build_ctrl()
-        self._build_viewer()
+    def _tab(self, name: str) -> None:
+        for f in self.frames.values():
+            f.pack_forget()
+        self.frames[name].pack(fill="both", expand=True)
+        if name == "Biblioteka":
+            self.refresh()
 
+    # ------------------------------------------------------------------ moduł wideo
     def _build_setup(self) -> None:
         for ch in self.setup.winfo_children():
             ch.destroy()
         if cl.ffmpeg_exe():
             self.setup.pack_forget()
             return
-        self.setup.pack(fill="x", before=self.ctrl)
+        self.setup.pack(fill="x", before=self.tabs, pady=(0, 10))
         w.label(self.setup, "Jednorazowo: moduł wideo", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 2))
         w.label(self.setup, "Do nagrywania i oglądania potrzebny jest ffmpeg (ok. 150 MB). Pobieram go z oficjalnych wydań na GitHubie i "
                 "sprawdzam sumę kontrolną SHA-256 - jeśli się nie zgadza, plik jest odrzucany.", "small", c.muted, wraplength=720).pack(fill="x", padx=22)
@@ -141,7 +249,7 @@ class ClipsPage(Page):
         def done(_):
             self.app.toast.show("Moduł wideo gotowy.", "ok")
             self._build_setup()
-            self._build_ctrl()
+            self._build_settings()
 
         def fail(e):
             self.dl_btn.configure(state="normal")
@@ -149,65 +257,67 @@ class ClipsPage(Page):
         self.app.bg.run(lambda: cl.install_ffmpeg(prog), done, fail)
 
     def _save_cfg(self, **kw) -> None:
-        s = dict(self.app.settings.get("clips") or {})
+        s = _settings(self.app)
         s.update(kw)
         self.app.settings.set("clips", s)
         self.app.settings.save()
-
-    def _build_ctrl(self) -> None:
-        for ch in self.ctrl.winfo_children():
-            ch.destroy()
-        cfg = _cfg(self.app)
-        w.label(self.ctrl, "Nagrywanie", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 0))
-        w.label(self.ctrl, "Włącz powtórkę, a skrót F9 zapisze klip z ostatnich sekund - także gdy grasz (jak „Zapisz ostatnie 30 s” w konsolach). "
-                "F10 włącza i wyłącza zwykłe nagrywanie. Działa jak zwykły program do nagrywania ekranu: nie dotyka gier ani sterowników.",
-                "small", c.muted, wraplength=720).pack(fill="x", padx=22, pady=(0, 6))
-        _, r = w.setting_row(self.ctrl, "Powtórka na żywo", "Stale zapamiętuje ostatnie sekundy ekranu (lekko obciąża kartę graficzną).")
-        self.sw = w.switch(r, "", self._toggle_replay)
-        self.sw.pack()
-        if self.rec.running and self.rec.mode == "replay":
-            self.sw.select()
-        for title, vals, cur, key, mp in (
-            ("Ile sekund wstecz", LENGTHS, cfg["seconds"], "seconds", LENGTHS),
-            ("Jakość", QUALS, cfg["quality"], "quality", QUALS),
-            ("Rozdzielczość klipu", RES, cfg["height"], "height", RES),
-            ("Płynność", FPSES, cfg["fps"], "fps", FPSES)):
-            _, r = w.setting_row(self.ctrl, title)
-            name = next((k for k, v in vals.items() if v == cur), list(vals)[0])
-            om = w.option_menu(r, list(vals), lambda v, key=key, mp=mp: self._save_cfg(**{key: mp[v]}), width=150)
-            om.set(name)
-            om.pack()
-        ff = cl.ffmpeg_exe()
-        devs = cl.list_audio_devices(ff) if ff else []
-        if devs:
-            _, r = w.setting_row(self.ctrl, "Dźwięk", "Opcjonalnie: mikrofon lub „Stereo Mix” (dźwięk z gry).")
-            om = w.option_menu(r, ["Bez dźwięku"] + devs, lambda v: self._save_cfg(audio="" if v == "Bez dźwięku" else v), width=220)
-            om.set(cfg["audio"] if cfg["audio"] in devs else "Bez dźwięku")
-            om.pack()
-        row = ctk.CTkFrame(self.ctrl, fg_color="transparent")
-        row.pack(fill="x", padx=22, pady=(10, 16))
-        self.save_btn = w.button(row, "Zapisz powtórkę (F9)", self._save_replay, "primary", height=42, width=210)
-        self.save_btn.pack(side="left")
-        self.rec_btn = w.button(row, "Nagrywaj (F10)", self._toggle_record, "ghost", height=42, width=170)
-        self.rec_btn.pack(side="left", padx=10)
-        self.status = w.label(row, "", "body", c.muted)
-        self.status.pack(side="left", padx=8)
-        self._status()
-
-    def _status(self) -> None:
-        r = self.rec
-        if r.running:
-            self.status.configure(text=("● Powtórka włączona" if r.mode == "replay" else "● Nagrywanie…") + f" ({r.enc})")
-            self.rec_btn.configure(text="Stop (F10)" if r.mode == "record" else "Nagrywaj (F10)")
-        else:
-            self.status.configure(text=r.error or "Wyłączone")
-            self.rec_btn.configure(text="Nagrywaj (F10)")
 
     def _need_ffmpeg(self) -> bool:
         if cl.ffmpeg_exe():
             return True
         self.app.toast.show("Najpierw pobierz moduł wideo (u góry).", "warn")
         return False
+
+    # ------------------------------------------------------------------ zakładka: nagrywanie
+    def _build_rec(self) -> None:
+        f = self.frames["Nagrywanie"]
+        for ch in f.winfo_children():
+            ch.destroy()
+        cfg = _cfg(self.app)
+        card = w.card(f)
+        card.pack(fill="x")
+        w.label(card, "Nagrywanie", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 0))
+        w.label(card, f"Włącz powtórkę, a skrót {cfg['hk_save']} zapisze klip z ostatnich sekund - także gdy grasz (jak „Zapisz ostatnie 30 s” w konsolach). "
+                f"{cfg['hk_rec']} włącza i wyłącza zwykłe nagrywanie. Skróty zmienisz w Ustawieniach. Działa jak zwykły program do nagrywania ekranu: "
+                "nie dotyka gier ani sterowników.", "small", c.muted, wraplength=720).pack(fill="x", padx=22, pady=(0, 6))
+        _, r = w.setting_row(card, "Powtórka na żywo", "Stale zapamiętuje ostatnie sekundy ekranu (lekko obciąża kartę graficzną).")
+        self.sw = w.switch(r, "", self._toggle_replay)
+        self.sw.pack()
+        if self.rec.running and self.rec.mode == "replay":
+            self.sw.select()
+        _, r = w.setting_row(card, "Ile sekund wstecz")
+        om = w.option_menu(r, list(LENGTHS), lambda v: self._save_cfg(seconds=LENGTHS[v]), width=150)
+        om.set(next((k for k, v in LENGTHS.items() if v == cfg["seconds"]), "60 s"))
+        om.pack()
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=22, pady=(10, 6))
+        self.save_btn = w.button(row, f"Zapisz powtórkę ({cfg['hk_save']})", self._save_replay, "primary", height=42, width=240)
+        self.save_btn.pack(side="left")
+        self.rec_btn = w.button(row, f"Nagrywaj ({cfg['hk_rec']})", self._toggle_record, "ghost", height=42, width=190)
+        self.rec_btn.pack(side="left", padx=10)
+        self.status = w.label(row, "", "body", c.muted)
+        self.status.pack(side="left", padx=8)
+        w.label(card, "Szybkie profile:", "small", c.muted).pack(fill="x", padx=22, pady=(8, 0))
+        pr = ctk.CTkFrame(card, fg_color="transparent")
+        pr.pack(fill="x", padx=22, pady=(4, 18))
+        for name, vals in PRESETS.items():
+            w.button(pr, name, lambda v=vals, n=name: self._preset(n, v), "ghost", height=32, width=150).pack(side="left", padx=(0, 8))
+        self._status()
+
+    def _preset(self, name: str, vals: dict) -> None:
+        self._save_cfg(**vals)
+        self._build_settings()
+        self.app.toast.show(f"Profil „{name}” ustawiony (działa od następnego startu nagrywania).", "ok")
+
+    def _status(self) -> None:
+        r = self.rec
+        cfg = _cfg(self.app)
+        if r.running:
+            self.status.configure(text=("● Powtórka włączona" if r.mode == "replay" else "● Nagrywanie…") + f" ({r.enc})", text_color=c.success)
+            self.rec_btn.configure(text=(f"Stop ({cfg['hk_rec']})" if r.mode == "record" else f"Nagrywaj ({cfg['hk_rec']})"))
+        else:
+            self.status.configure(text=r.error or "Wyłączone", text_color=c.muted)
+            self.rec_btn.configure(text=f"Nagrywaj ({cfg['hk_rec']})")
 
     def _toggle_replay(self) -> None:
         if not self._need_ffmpeg():
@@ -228,7 +338,7 @@ class ClipsPage(Page):
             if on:
                 _ensure_hotkeys()
                 if _state["hk"] and _state["hk"].failed:
-                    self.app.toast.show("Skrót " + ", ".join(_state["hk"].failed) + " jest zajęty przez inny program.", "warn", 6000)
+                    self.app.toast.show("Skrót " + ", ".join(_state["hk"].failed) + " jest zajęty przez inny program - zmień go w Ustawieniach.", "warn", 6000)
             self._status()
 
         def fail(e):
@@ -240,14 +350,23 @@ class ClipsPage(Page):
         if not self.rec.running or self.rec.mode != "replay":
             self.app.toast.show("Włącz najpierw „Powtórka na żywo”.", "info")
             return
-        self.app.bg.run(self.rec.save_replay, lambda p: (self.app.toast.show("Zapisano: " + p.name, "ok"), self.refresh()),
-                        lambda e: self.app.toast.show(str(e), "warn", 5000))
+
+        def done(p):
+            self.app.toast.show("Zapisano: " + p.name, "ok")
+            _after_save()
+            self.refresh()
+        self.app.bg.run(self.rec.save_replay, done, lambda e: self.app.toast.show(str(e), "warn", 5000))
 
     def _toggle_record(self) -> None:
         if not self._need_ffmpeg():
             return
         if self.rec.running and self.rec.mode == "record":
-            self.app.bg.run(self.rec.stop, lambda _p: (self._status(), self.refresh(), self.app.toast.show("Nagranie zapisane.", "ok")))
+            def stopped(_p):
+                self._status()
+                _after_save()
+                self.refresh()
+                self.app.toast.show("Nagranie zapisane.", "ok")
+            self.app.bg.run(self.rec.stop, stopped)
             return
         if self.rec.running:
             self.app.toast.show("Najpierw wyłącz powtórkę.", "warn")
@@ -258,35 +377,168 @@ class ClipsPage(Page):
             self._status()
         self.app.bg.run(lambda: self.rec.start("record", _cfg(self.app)), done, lambda e: self.status.configure(text=str(e)))
 
-    # ------------------------------------------------------------------ odtwarzacz
-    def _build_viewer(self) -> None:
+    # ------------------------------------------------------------------ zakładka: ustawienia
+    def _build_settings(self) -> None:
+        f = self.frames["Ustawienia"]
+        for ch in f.winfo_children():
+            ch.destroy()
+        cfg = _cfg(self.app)
+        s = _settings(self.app)
+
+        def menu(card, title, desc, table, key, width=170, current=None):
+            _, r = w.setting_row(card, title, desc)
+            om = w.option_menu(r, list(table), lambda v, key=key, table=table: self._save_cfg(**{key: table[v]}), width=width)
+            cur = current if current is not None else cfg.get(key)
+            om.set(next((k for k, v in table.items() if v == cur), list(table)[0]))
+            om.pack()
+            return om
+
+        k = w.card(f)
+        k.pack(fill="x")
+        w.label(k, "Skróty klawiszowe", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 0))
+        w.label(k, "Kliknij przycisk i naciśnij nowy skrót (np. F8, Ctrl+F9). Działa globalnie - także w grze.", "small", c.muted).pack(fill="x", padx=22)
+        for key, title in (("hk_save", "Zapisz powtórkę"), ("hk_rec", "Start / stop nagrywania")):
+            _, r = w.setting_row(k, title)
+            w.button(r, cfg[key], lambda key=key: self._capture(key), "ghost", height=34, width=150).pack()
+        w.label(k, "", "small", c.muted).pack(pady=(0, 6))
+
+        q = w.card(f)
+        q.pack(fill="x", pady=(14, 0))
+        w.label(q, "Jakość i wygląd klipu", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 4))
+        menu(q, "Jakość", "", QUALS, "quality")
+        menu(q, "Rozdzielczość klipu", "Mniejsza = mniejszy plik i lżejsze nagrywanie.", RES, "height")
+        menu(q, "Płynność", "60 FPS wygląda lepiej, ale pliki są większe.", FPSES, "fps")
+        menu(q, "Kodek", "HEVC robi mniejsze pliki, ale nie każdy odtwarzacz je pokaże.", CODECS, "codec", 230)
+        mons = cl.monitors()
+        if len(mons) > 1:
+            _, r = w.setting_row(q, "Który ekran", "Domyślnie wszystkie ekrany razem.")
+            names = ["Wszystkie ekrany"] + [m["name"] for m in mons]
+            om = w.option_menu(r, names, lambda v: self._save_cfg(monitor="" if v == names[0] else v), width=230)
+            om.set(s.get("monitor") if s.get("monitor") in names else names[0])
+            om.pack()
+        _, r = w.setting_row(q, "Pokaż kursor myszy", "Kursor będzie widoczny w klipie.")
+        sw = w.switch(r, "", lambda: self._save_cfg(cursor=bool(sw.get())))
+        sw.pack()
+        if s.get("cursor"):
+            sw.select()
+        ff = cl.ffmpeg_exe()
+        devs = cl.list_audio_devices(ff) if ff else []
+        if devs:
+            _, r = w.setting_row(q, "Dźwięk", "Opcjonalnie: mikrofon albo „Stereo Mix” (dźwięk z gry).")
+            om = w.option_menu(r, ["Bez dźwięku"] + devs, lambda v: self._save_cfg(audio="" if v == "Bez dźwięku" else v), width=240)
+            om.set(cfg["audio"] if cfg["audio"] in devs else "Bez dźwięku")
+            om.pack()
+        w.label(q, "", "small", c.muted).pack(pady=(0, 6))
+
+        m = w.card(f)
+        m.pack(fill="x", pady=(14, 20))
+        w.label(m, "Miejsce na klipy", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 4))
+        _, r = w.setting_row(m, "Folder klipów", str(cl.clips_dir()), wrap=460)
+        bt = ctk.CTkFrame(r, fg_color="transparent")
+        bt.pack()
+        w.button(bt, "Zmień", self._pick_folder, "ghost", height=32, width=80).pack(side="left")
+        w.button(bt, "Otwórz", lambda: (cl.clips_dir().mkdir(parents=True, exist_ok=True), w.open_path(cl.clips_dir())), "ghost", height=32, width=80).pack(side="left", padx=6)
+        menu(m, "Limit miejsca", "Gdy klipy zajmą więcej, najstarsze są usuwane po zapisaniu nowego.", LIMITS, "limit_gb", 150, current=cfg["limit_gb"])
+        w.label(m, "", "small", c.muted).pack(pady=(0, 6))
+
+    def _pick_folder(self) -> None:
+        from tkinter import filedialog
+        d = filedialog.askdirectory(title="Gdzie zapisywać klipy?")
+        if d:
+            self._save_cfg(folder=d)
+            cl.set_folder(d)
+            self._build_settings()
+            self.app.toast.show("Folder klipów zmieniony.", "ok")
+
+    def _capture(self, which: str) -> None:
+        top = ctk.CTkToplevel(self)
+        top.title("Nowy skrót")
+        top.geometry("360x150")
+        top.transient(self.winfo_toplevel())
+        w.label(top, "Naciśnij nowy skrót…", "heading", c.text, "bold").pack(pady=(26, 4))
+        msg = w.label(top, "Esc - anuluj. Użyj F1-F12, litery lub cyfry (opcjonalnie z Ctrl / Shift / Alt).", "small", c.muted, wraplength=320)
+        msg.pack()
+        top.after(150, lambda: (top.grab_set(), top.focus_force()))
+
+        def on_key(e):
+            ks = e.keysym
+            if ks == "Escape":
+                top.destroy()
+                return
+            if ks in ("Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R", "Meta_L", "Meta_R", "Super_L", "Super_R"):
+                return
+            mods = (0x2 if e.state & 0x4 else 0) | (0x4 if e.state & 0x1 else 0) | (0x1 if e.state & (0x20000 | 0x8) else 0)
+            key = ks.upper()
+            parsed = cl.parse_hotkey(key)
+            if not parsed:
+                msg.configure(text="Tego klawisza nie można użyć. Spróbuj F1-F12, literę lub cyfrę.", text_color=c.warning)
+                return
+            text = cl.format_hotkey(mods, key)
+            other = "hk_rec" if which == "hk_save" else "hk_save"
+            if _cfg(self.app)[other].upper() == text.upper():
+                msg.configure(text="Ten skrót jest już użyty do drugiej akcji.", text_color=c.warning)
+                return
+            self._save_cfg(**{which: text})
+            top.destroy()
+            if _state["hk"] is not None:
+                _ensure_hotkeys(restart=True)
+            self._build_settings()
+            self._build_rec()
+            self.app.toast.show(f"Skrót ustawiony: {text}", "ok")
+        top.bind("<Key>", on_key)
+
+    # ------------------------------------------------------------------ zakładka: biblioteka + edytor
+    def _build_lib(self) -> None:
+        f = self.frames["Biblioteka"]
+        self.viewer = w.card(f)
+        self.lib = w.card(f)
+        self.lib.pack(fill="x", pady=(0, 20))
         v = self.viewer
         self.vtitle = w.label(v, "", "heading", c.text, "bold")
         self.vtitle.pack(fill="x", padx=22, pady=(16, 6))
         self.screen = tk.Label(v, bg="#000000", bd=0)
         self.screen.pack(padx=22)
-        sl = ctk.CTkFrame(v, fg_color="transparent")
-        sl.pack(fill="x", padx=22, pady=(8, 0))
-        self.play_btn = w.button(sl, "Odtwórz", self._toggle_play, "primary", height=36, width=110)
+        pl = ctk.CTkFrame(v, fg_color="transparent")
+        pl.pack(fill="x", padx=22, pady=(8, 0))
+        self.play_btn = w.button(pl, "Odtwórz", self._toggle_play, "primary", height=34, width=100)
         self.play_btn.pack(side="left")
-        self.slider = ctk.CTkSlider(sl, from_=0, to=1, command=self._on_slide)
-        self.slider.pack(side="left", fill="x", expand=True, padx=12)
-        self.slider.bind("<ButtonRelease-1>", lambda _e: self._seek())
-        self.tlabel = w.label(sl, "0:00 / 0:00", "small", c.muted)
-        self.tlabel.pack(side="left")
+        w.button(pl, "−5 s", lambda: self._jump(-5), "ghost", height=34, width=60).pack(side="left", padx=(8, 0))
+        w.button(pl, "+5 s", lambda: self._jump(5), "ghost", height=34, width=60).pack(side="left", padx=(6, 0))
+        self.tlabel = w.label(pl, "0:00 / 0:00", "small", c.muted)
+        self.tlabel.pack(side="right")
+        self.timeline = Timeline(v, self._seek, self._range_changed)
+        self.timeline.pack(fill="x", padx=22, pady=(6, 0))
         ed = ctk.CTkFrame(v, fg_color="transparent")
-        ed.pack(fill="x", padx=22, pady=(10, 0))
-        w.button(ed, "Początek tutaj", lambda: self._mark("a"), "ghost", height=34, width=130).pack(side="left")
-        w.button(ed, "Koniec tutaj", lambda: self._mark("b"), "ghost", height=34, width=120).pack(side="left", padx=8)
+        ed.pack(fill="x", padx=22, pady=(4, 0))
+        w.button(ed, "Początek tutaj", lambda: self._mark("a"), "ghost", height=32, width=130).pack(side="left")
+        w.button(ed, "Koniec tutaj", lambda: self._mark("b"), "ghost", height=32, width=120).pack(side="left", padx=8)
         self.range_lbl = w.label(ed, "", "small", c.muted)
         self.range_lbl.pack(side="left", padx=8)
-        self.exact = w.checkbox(ed, "Dokładnie (wolniej)")
-        self.exact.pack(side="right")
-        ed2 = ctk.CTkFrame(v, fg_color="transparent")
-        ed2.pack(fill="x", padx=22, pady=(8, 16))
-        w.button(ed2, "Zapisz fragment jako nowy klip", self._trim, "primary", height=38, width=250).pack(side="left")
-        w.button(ed2, "Otwórz w odtwarzaczu", lambda: self.cur and w.open_path(self.cur), "ghost", height=38, width=190).pack(side="left", padx=8)
-        w.button(ed2, "Zamknij", self._close, "ghost", height=38, width=90).pack(side="right")
+        w.label(v, "Eksport", "body", c.text, "bold").pack(fill="x", padx=22, pady=(12, 2))
+        ex = ctk.CTkFrame(v, fg_color="transparent")
+        ex.pack(fill="x", padx=22)
+        self.o_speed = self._om(ex, "Tempo", list(SPEEDS), "1x")
+        self.o_res = self._om(ex, "Rozmiar", list(EXPORT_RES), "Jak oryginał")
+        self.o_vol = self._om(ex, "Dźwięk", list(VOLUMES), "Bez zmian")
+        self.o_fmt = self._om(ex, "Format", ["MP4", "GIF"], "MP4")
+        self.exact = w.checkbox(v, "Dokładne cięcie (wolniej, bez tego cięcie bywa o ułamek sekundy przesunięte)")
+        self.exact.pack(anchor="w", padx=22, pady=(6, 0))
+        b = ctk.CTkFrame(v, fg_color="transparent")
+        b.pack(fill="x", padx=22, pady=(8, 16))
+        w.button(b, "Eksportuj jako nowy klip", self._export, "primary", height=38, width=210).pack(side="left")
+        w.button(b, "Zapisz klatkę", self._frame, "ghost", height=38, width=130).pack(side="left", padx=8)
+        w.button(b, "Zmień nazwę", self._rename, "ghost", height=38, width=130).pack(side="left")
+        w.button(b, "W odtwarzaczu", lambda: self.cur and w.open_path(self.cur), "ghost", height=38, width=140).pack(side="left", padx=8)
+        w.button(b, "Zamknij", self._close, "ghost", height=38, width=90).pack(side="right")
+
+    def _om(self, parent, title: str, values: list, default: str):
+        box = ctk.CTkFrame(parent, fg_color="transparent")
+        box.pack(side="left", padx=(0, 10))
+        w.label(box, title, "small", c.muted).pack(anchor="w")
+        om = w.option_menu(box, values, None, width=130)
+        om.set(default)
+        om.pack()
+        return om
 
     def _open(self, f: Path) -> None:
         ff = cl.ffmpeg_exe()
@@ -296,19 +548,15 @@ class ClipsPage(Page):
         self._close()
         self.cur = f
         self.vtitle.configure(text=f.name)
-        self.viewer.pack(fill="x", pady=(14, 0), before=self.lib)
-
-        def work():
-            return cl.probe_duration(ff, f)
+        self.viewer.pack(fill="x", pady=(0, 14), before=self.lib)
 
         def done(d):
             self.dur = d
             self.mark_a, self.mark_b = 0.0, d
-            self.slider.configure(to=max(1.0, d))
-            self.slider.set(0)
+            self.timeline.set(d, 0.0, d, 0.0)
             self._range()
             self._play(0.0)
-        self.app.bg.run(work, done)
+        self.app.bg.run(lambda: cl.probe_duration(ff, f), done)
 
     def _play(self, start: float) -> None:
         ff = cl.ffmpeg_exe()
@@ -316,7 +564,7 @@ class ClipsPage(Page):
             return
         if self.player:
             self.player.stop()
-        self.player = cl.FramePlayer(ff, self.cur, 720, self._on_frame, 24)
+        self.player = cl.FramePlayer(ff, self.cur, 600, self._on_frame, 24)
         self._playing = True
         self.play_btn.configure(text="Pauza")
         self.pos = start
@@ -338,8 +586,7 @@ class ClipsPage(Page):
                 self._img = ImageTk.PhotoImage(img)
                 self.screen.configure(image=self._img)
                 self.pos = t
-                if not getattr(self, "_dragging", False):
-                    self.slider.set(min(t, max(1.0, self.dur)))
+                self.timeline.set(self.dur, self.timeline.a, self.timeline.b, t)
                 self.tlabel.configure(text=f"{_fmt(t)} / {_fmt(self.dur)}")
             self.after(33, self._tick)
         except tk.TclError:
@@ -353,35 +600,69 @@ class ClipsPage(Page):
         else:
             self._play(0.0 if self.pos >= self.dur - 0.5 else self.pos)
 
-    def _on_slide(self, v) -> None:
-        self._dragging = True
-        self.tlabel.configure(text=f"{_fmt(v)} / {_fmt(self.dur)}")
+    def _jump(self, d: float) -> None:
+        self._play(max(0.0, min(self.dur - 0.2, self.pos + d)))
 
-    def _seek(self) -> None:
-        self._dragging = False
-        self._play(float(self.slider.get()))
+    def _seek(self, t: float) -> None:
+        self._play(t)
+
+    def _range_changed(self, a: float, b: float) -> None:
+        self.mark_a, self.mark_b = a, b
+        self._range()
 
     def _mark(self, which: str) -> None:
         if which == "a":
-            self.mark_a = self.pos
-            self.mark_b = max(self.mark_b, self.mark_a + 0.5) if self.mark_b <= self.mark_a else self.mark_b
+            self.mark_a = min(self.pos, self.mark_b - 0.3)
         else:
-            self.mark_b = max(self.pos, self.mark_a + 0.5)
+            self.mark_b = max(self.pos, self.mark_a + 0.3)
+        self.timeline.set(self.dur, self.mark_a, self.mark_b, self.pos)
         self._range()
 
     def _range(self) -> None:
         self.range_lbl.configure(text=f"Fragment: {_fmt(self.mark_a)} – {_fmt(self.mark_b)}  ({max(0, self.mark_b - self.mark_a):.0f} s)")
 
-    def _trim(self) -> None:
+    def _export(self) -> None:
         ff, src = cl.ffmpeg_exe(), self.cur
         if not ff or not src:
             return
-        out = cl.new_clip_path("Fragment")
-        a, b, ex = self.mark_a, self.mark_b, bool(self.exact.get())
-        self.app.toast.show("Zapisuję fragment…", "info")
-        self.app.bg.run(lambda: cl.trim(ff, src, out, a, b, ex, cl.detect_encoder(ff) if ex else "libx264"),
-                        lambda p: (self.app.toast.show("Zapisano: " + p.name, "ok"), self.refresh()),
-                        lambda e: self.app.toast.show(str(e), "err", 5000))
+        gif = self.o_fmt.get() == "GIF"
+        out = cl.new_clip_path("Fragment").with_suffix(".gif" if gif else ".mp4")
+        a, b = self.mark_a, self.mark_b
+        kw = dict(speed=SPEEDS[self.o_speed.get()], height=EXPORT_RES[self.o_res.get()], volume=VOLUMES[self.o_vol.get()] or 1.0,
+                  mute=VOLUMES[self.o_vol.get()] == 0.0, fmt="gif" if gif else "mp4", exact=bool(self.exact.get()),
+                  quality=_cfg(self.app)["quality"])
+        codec = _cfg(self.app)["codec"]
+        self.app.toast.show("Eksportuję…", "info")
+
+        def work():
+            plain = kw["speed"] == 1.0 and not kw["height"] and kw["volume"] == 1.0 and not kw["exact"] and not gif
+            kw["enc"] = "libx264" if plain else cl.detect_encoder(ff, codec)
+            return cl.export(ff, src, out, a, b, **kw)
+        self.app.bg.run(work, lambda p: (self.app.toast.show("Zapisano: " + p.name, "ok"), self.refresh()),
+                        lambda e: self.app.toast.show(str(e), "err", 6000))
+
+    def _frame(self) -> None:
+        ff, src = cl.ffmpeg_exe(), self.cur
+        if not ff or not src:
+            return
+        out = cl.clips_dir() / f"Klatka {src.stem} {int(self.pos)}s.png"
+        self.app.bg.run(lambda: cl.save_frame(ff, src, self.pos, out), lambda p: self.app.toast.show("Zapisano klatkę: " + p.name, "ok"),
+                        lambda e: self.app.toast.show(str(e), "err"))
+
+    def _rename(self) -> None:
+        if not self.cur:
+            return
+        dlg = ctk.CTkInputDialog(text="Nowa nazwa klipu:", title="Zmień nazwę")
+        name = dlg.get_input()
+        if not name:
+            return
+        try:
+            self.cur = cl.rename_clip(self.cur, name)
+        except RuntimeError as e:
+            self.app.toast.show(str(e), "warn")
+            return
+        self.vtitle.configure(text=self.cur.name)
+        self.refresh()
 
     def _close(self) -> None:
         if self.player:
@@ -395,8 +676,12 @@ class ClipsPage(Page):
             self.player.stop()
         super().destroy()
 
-    # ------------------------------------------------------------------ biblioteka
+    # ------------------------------------------------------------------ lista klipów
     def refresh(self) -> None:
+        try:
+            self._status()
+        except Exception:
+            pass
         for ch in self.lib.winfo_children():
             ch.destroy()
         files = cl.list_clips()
@@ -406,7 +691,7 @@ class ClipsPage(Page):
         w.button(head, "Otwórz folder", lambda: (cl.clips_dir().mkdir(parents=True, exist_ok=True), w.open_path(cl.clips_dir())),
                  "ghost", height=32, width=130).pack(side="right")
         if not files:
-            w.label(self.lib, "Brak klipów. Włącz powtórkę albo nagrywanie i wciśnij F9 / F10.", "small", c.muted).pack(fill="x", padx=22, pady=(0, 16))
+            w.label(self.lib, "Brak klipów. Włącz powtórkę albo nagrywanie i użyj skrótu.", "small", c.muted).pack(fill="x", padx=22, pady=(0, 16))
             return
         ff = cl.ffmpeg_exe()
         for f in files[:40]:
@@ -421,15 +706,12 @@ class ClipsPage(Page):
             sub.pack(fill="x")
             bt = ctk.CTkFrame(row, fg_color="transparent")
             bt.pack(side="right")
-            w.button(bt, "Oglądaj", lambda f=f: self._open(f), "primary", height=32, width=90).pack(side="left")
+            w.button(bt, "Edytuj", lambda f=f: self._open(f), "primary", height=32, width=90).pack(side="left")
             w.button(bt, "Usuń", lambda f=f: self._delete(f), "ghost", height=32, width=70).pack(side="left", padx=(6, 0))
             if ff:
                 self._thumb_async(ff, f, thumb, sub)
 
     def _thumb_async(self, ff, f: Path, lbl, sub) -> None:
-        def work():
-            return cl.thumbnail(ff, f), cl.probe_duration(ff, f)
-
         def done(res):
             p, d = res
             try:
@@ -440,9 +722,9 @@ class ClipsPage(Page):
                     lbl._img = ImageTk.PhotoImage(im)
                     lbl.configure(image=lbl._img, width=160, height=90)
                 sub.configure(text=f"{_fmt(d)} • {f.stat().st_size / 1048576:.0f} MB")
-            except tk.TclError:
+            except (tk.TclError, OSError):
                 pass
-        self.app.bg.run(work, done)
+        self.app.bg.run(lambda: (cl.thumbnail(ff, f), cl.probe_duration(ff, f)), done)
 
     def _delete(self, f: Path) -> None:
         if w.confirm(self, "Usunąć klip?", f.name, "Usuń", danger=True):
