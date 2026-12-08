@@ -1,0 +1,486 @@
+"""Klipy: nagrywanie ekranu (powtórka ostatnich sekund jak w konsolach + zwykłe nagrywanie), biblioteka, podgląd i przycinanie.
+
+Jak to działa i dlaczego jest bezpieczne:
+  * Używamy ffmpeg (pobieranym przy pierwszym użyciu z oficjalnych wydań BtbN na GitHubie, z weryfikacją sumy SHA-256) i przechwytywania
+    obrazu przez GDI (gdigrab) - to ten sam zwykły mechanizm, co w programach do nagrywania ekranu. Żadnych sterowników,
+    żadnego wstrzykiwania do gier - anty-cheaty tego nie dotykają.
+  * Kodowanie na karcie graficznej (NVENC / AMF / QuickSync), a gdy jej nie ma - na procesorze (x264, szybki preset).
+  * Powtórka: ffmpeg zapisuje ciągle krótkie 5-sekundowe segmenty w pętli (np. ostatnie 60 s). Skrót klawiszowy skleja z nich klip.
+Logika jest czysta (budowanie poleceń, wybór segmentów), więc da się ją testować bez Windowsa."""
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import zipfile
+from pathlib import Path
+from typing import Callable, Optional
+
+from . import paths, security
+
+log = logging.getLogger(__name__)
+NT = os.name == "nt"
+NO_WINDOW = 0x08000000 if NT else 0
+
+FFMPEG_ZIP = "ffmpeg-master-latest-win64-gpl.zip"
+FFMPEG_BASE = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/"
+MAX_ZIP = 400 * 1024 * 1024
+SEG_SECONDS = 5
+
+ENCODERS = ("h264_nvenc", "h264_amf", "h264_qsv", "libx264")
+QUALITY = {"low": ("6M", 28), "normal": ("12M", 24), "high": ("20M", 20)}
+
+
+# --------------------------------------------------------------------------- ścieżki
+def tools_dir() -> Path:
+    return paths.install_root() / "tools" / "ffmpeg"
+
+
+def clips_dir() -> Path:
+    return paths.install_root() / "Clips"
+
+
+def thumbs_dir() -> Path:
+    return clips_dir() / ".thumbs"
+
+
+def buffer_dir() -> Path:
+    return Path(tempfile.gettempdir()) / "aderis-replay-buffer"
+
+
+def ffmpeg_exe() -> Optional[Path]:
+    exe = tools_dir() / "bin" / ("ffmpeg.exe" if NT else "ffmpeg")
+    if exe.exists():
+        return exe
+    found = shutil.which("ffmpeg")
+    return Path(found) if found else None
+
+
+def _run(cmd: list, timeout: int = 120, **kw) -> subprocess.CompletedProcess:
+    return subprocess.run([str(x) for x in cmd], capture_output=True, text=True, timeout=timeout, creationflags=NO_WINDOW,
+                          encoding="utf-8", errors="replace", **kw)
+
+
+# --------------------------------------------------------------------------- pobranie ffmpeg
+def parse_checksums(text: str, name: str) -> Optional[str]:
+    for line in text.splitlines():
+        m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$", line)
+        if m and m.group(2).strip() == name:
+            return m.group(1).lower()
+    return None
+
+
+def install_ffmpeg(progress: Optional[Callable[[str, float], None]] = None, policy=None) -> Path:
+    """Pobiera ffmpeg z oficjalnych wydań, sprawdza SHA-256 z pliku checksums.sha256 i rozpakowuje tylko ffmpeg/ffprobe."""
+    say = progress or (lambda *_: None)
+    policy = policy or security.DEFAULT_POLICY
+    say("Pobieranie sumy kontrolnej…", 0.02)
+    sums = security.fetch_bytes(FFMPEG_BASE + "checksums.sha256", policy, max_bytes=256 * 1024).decode("utf-8", "replace")
+    want = parse_checksums(sums, FFMPEG_ZIP)
+    if not want:
+        raise RuntimeError("Nie znaleziono sumy kontrolnej ffmpeg - przerywam (bezpieczeństwo).")
+    dest = tools_dir()
+    dest.mkdir(parents=True, exist_ok=True)
+    zpath = dest / "download.zip"
+
+    def dl(done: int, total: int) -> None:
+        say(f"Pobieranie ffmpeg… {done / 1048576:.0f} MB", 0.05 + 0.80 * min(1.0, done / (total or MAX_ZIP)))
+    got = security.download_file(FFMPEG_BASE + FFMPEG_ZIP, zpath, policy, max_bytes=MAX_ZIP, progress=dl, timeout=30)
+    if got != want:
+        zpath.unlink(missing_ok=True)
+        raise RuntimeError("Suma kontrolna ffmpeg się nie zgadza - plik odrzucony.")
+    say("Rozpakowywanie…", 0.92)
+    (dest / "bin").mkdir(exist_ok=True)
+    wanted = {"ffmpeg.exe", "ffprobe.exe"}
+    with zipfile.ZipFile(zpath) as z:
+        for info in z.infolist():
+            base = info.filename.rsplit("/", 1)[-1]
+            if base in wanted and "/bin/" in "/" + info.filename:
+                with z.open(info) as src, open(dest / "bin" / base, "wb") as out:
+                    shutil.copyfileobj(src, out)
+    zpath.unlink(missing_ok=True)
+    exe = dest / "bin" / "ffmpeg.exe"
+    if not exe.exists():
+        raise RuntimeError("W paczce nie było ffmpeg.exe.")
+    say("Gotowe", 1.0)
+    return exe
+
+
+# --------------------------------------------------------------------------- kodery
+def encoder_args(enc: str, quality: str = "normal") -> list:
+    br, crf = QUALITY.get(quality, QUALITY["normal"])
+    if enc == "h264_nvenc":
+        return ["-c:v", "h264_nvenc", "-preset", "p3", "-rc", "vbr", "-cq", str(crf), "-b:v", br, "-maxrate", br]
+    if enc == "h264_amf":
+        return ["-c:v", "h264_amf", "-quality", "speed", "-rc", "vbr_peak", "-b:v", br]
+    if enc == "h264_qsv":
+        return ["-c:v", "h264_qsv", "-preset", "veryfast", "-b:v", br]
+    return ["-c:v", "libx264", "-preset", "ultrafast", "-crf", str(crf + 2), "-tune", "zerolatency"]
+
+
+def detect_encoder(ffmpeg: Path) -> str:
+    """Pierwszy koder, który naprawdę działa na tym komputerze (krótki test kodowania)."""
+    try:
+        listed = _run([ffmpeg, "-hide_banner", "-encoders"], 20).stdout
+    except Exception:
+        return "libx264"
+    for enc in ENCODERS:
+        if enc not in listed:
+            continue
+        if enc == "libx264":
+            return enc
+        try:
+            r = _run([ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=640x360:d=0.3:r=30",
+                      "-c:v", enc, "-f", "null", "-"], 25)
+            if r.returncode == 0:
+                return enc
+        except Exception:
+            continue
+    return "libx264"
+
+
+# --------------------------------------------------------------------------- budowanie poleceń
+def capture_input(fps: int = 30, source: str = "desktop", draw_mouse: bool = False) -> list:
+    return ["-f", "gdigrab", "-framerate", str(fps), "-draw_mouse", "1" if draw_mouse else "0", "-i", source]
+
+
+def replay_command(ffmpeg: Path, outdir: Path, enc: str, *, fps: int = 30, seconds: int = 60, quality: str = "normal",
+                   height: int = 0, source: str = "desktop", audio: str = "", input_args: Optional[list] = None) -> list:
+    """Ciągłe zapisywanie segmentów w pętli (pierścień). seconds - jak daleko wstecz można zapisać klip."""
+    nseg = max(3, int(seconds / SEG_SECONDS) + 2)
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
+    cmd += input_args if input_args is not None else capture_input(fps, source)
+    if audio:
+        cmd += ["-f", "dshow", "-i", f"audio={audio}"]
+    if height:
+        cmd += ["-vf", f"scale=-2:{int(height)}"]
+    cmd += encoder_args(enc, quality) + ["-pix_fmt", "yuv420p", "-g", str(fps * 2)]
+    if audio:
+        cmd += ["-c:a", "aac", "-b:a", "160k"]
+    cmd += ["-f", "segment", "-segment_time", str(SEG_SECONDS), "-segment_wrap", str(nseg), "-reset_timestamps", "1",
+            "-segment_format", "mpegts", str(Path(outdir) / "seg%03d.ts")]
+    return cmd
+
+
+def record_command(ffmpeg: Path, out: Path, enc: str, *, fps: int = 30, quality: str = "normal", height: int = 0,
+                   source: str = "desktop", audio: str = "", input_args: Optional[list] = None) -> list:
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
+    cmd += input_args if input_args is not None else capture_input(fps, source)
+    if audio:
+        cmd += ["-f", "dshow", "-i", f"audio={audio}"]
+    if height:
+        cmd += ["-vf", f"scale=-2:{int(height)}"]
+    cmd += encoder_args(enc, quality) + ["-pix_fmt", "yuv420p", "-g", str(fps * 2)]
+    if audio:
+        cmd += ["-c:a", "aac", "-b:a", "160k"]
+    cmd += ["-movflags", "+faststart", str(out)]
+    return cmd
+
+
+def pick_segments(files: list[tuple[Path, float]], seconds: int) -> list[Path]:
+    """Z segmentów (ścieżka, czas modyfikacji) wybiera te z ostatnich `seconds` sekund, w kolejności nagrania."""
+    ordered = sorted(files, key=lambda t: t[1])
+    need = max(1, -(-int(seconds) // SEG_SECONDS) + 1)
+    return [p for p, _ in ordered[-need:]]
+
+
+def concat_list(segs: list[Path]) -> str:
+    return "".join("file '" + str(p).replace("\\", "/").replace("'", r"'\''") + "'\n" for p in segs)
+
+
+def save_replay(ffmpeg: Path, outdir: Path, out: Path, seconds: int, has_audio: bool = False) -> Path:
+    files = [(p, p.stat().st_mtime) for p in Path(outdir).glob("seg*.ts") if p.stat().st_size > 0]
+    segs = pick_segments(files, seconds)
+    if not segs:
+        raise RuntimeError("Bufor jest pusty - poczekaj kilka sekund po włączeniu powtórki.")
+    lst = Path(outdir) / "list.txt"
+    lst.write_text(concat_list(segs), encoding="utf-8")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy"]
+    if has_audio:
+        cmd += ["-bsf:a", "aac_adtstoasc"]
+    cmd += ["-movflags", "+faststart", out]
+    r = _run(cmd, 120)
+    if r.returncode != 0 or not out.exists():
+        raise RuntimeError("Nie udało się zapisać klipu: " + (r.stderr or "")[-300:])
+    return out
+
+
+def trim_command(ffmpeg: Path, src: Path, out: Path, start: float, end: float, *, exact: bool = False, enc: str = "libx264",
+                 quality: str = "normal") -> list:
+    """Przycięcie. exact=False: szybkie (bez ponownego kodowania, cięcie na klatkach kluczowych - bywa o ułamek sekundy
+    nieprecyzyjne); exact=True: dokładne, z ponownym kodowaniem."""
+    start, end = max(0.0, float(start)), float(end)
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-i", src]
+    if exact:
+        cmd += encoder_args(enc, quality) + ["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k"]
+    else:
+        cmd += ["-c", "copy"]
+    cmd += ["-movflags", "+faststart", out]
+    return cmd
+
+
+def trim(ffmpeg: Path, src: Path, out: Path, start: float, end: float, exact: bool = False, enc: str = "libx264") -> Path:
+    if end - start < 0.2:
+        raise RuntimeError("Zaznaczony fragment jest za krótki.")
+    r = _run(trim_command(ffmpeg, src, out, start, end, exact=exact, enc=enc), 600)
+    if r.returncode != 0 or not out.exists():
+        raise RuntimeError("Przycinanie nie powiodło się: " + (r.stderr or "")[-300:])
+    return out
+
+
+# --------------------------------------------------------------------------- biblioteka
+def probe_duration(ffmpeg: Path, f: Path) -> float:
+    r = _run([ffmpeg, "-hide_banner", "-i", f], 30)
+    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", r.stderr or "")
+    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else 0.0
+
+
+def thumbnail(ffmpeg: Path, f: Path, at: float = 0.5) -> Optional[Path]:
+    thumbs_dir().mkdir(parents=True, exist_ok=True)
+    out = thumbs_dir() / (f.stem + ".jpg")
+    if out.exists() and out.stat().st_mtime >= f.stat().st_mtime:
+        return out
+    r = _run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{at:.2f}", "-i", f, "-frames:v", "1", "-vf", "scale=320:-2", out], 30)
+    return out if r.returncode == 0 and out.exists() else None
+
+
+def list_clips() -> list[Path]:
+    d = clips_dir()
+    if not d.is_dir():
+        return []
+    return sorted((p for p in d.iterdir() if p.suffix.lower() in (".mp4", ".mkv") and not p.name.startswith(".")),
+                  key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def new_clip_path(prefix: str = "Klip") -> Path:
+    clips_dir().mkdir(parents=True, exist_ok=True)
+    return clips_dir() / f"{prefix} {time.strftime('%Y-%m-%d %H-%M-%S')}.mp4"
+
+
+def delete_clip(f: Path) -> None:
+    f = Path(f)
+    if f.parent != clips_dir():
+        raise RuntimeError("To nie jest klip z biblioteki.")
+    f.unlink(missing_ok=True)
+    (thumbs_dir() / (f.stem + ".jpg")).unlink(missing_ok=True)
+
+
+def disk_usage() -> int:
+    return sum(p.stat().st_size for p in list_clips())
+
+
+# --------------------------------------------------------------------------- odtwarzacz (klatki do wyświetlenia w aplikacji)
+class FramePlayer:
+    """Dekoduje klatki ffmpeg-iem (rawvideo przez rurę) i oddaje je funkcji on_frame(PIL.Image). Bez dźwięku - dźwięk jest w
+    odtwarzaczu systemowym („Otwórz w odtwarzaczu”)."""
+
+    def __init__(self, ffmpeg: Path, f: Path, width: int, on_frame: Callable, fps: int = 24, duration: float = 0.0):
+        self.ffmpeg, self.f, self.w, self.on_frame, self.fps, self.duration = ffmpeg, Path(f), int(width) // 2 * 2, on_frame, fps, duration
+        self._proc: Optional[subprocess.Popen] = None
+        self._stop = threading.Event()
+        self.h = 0
+
+    def _size(self) -> tuple[int, int]:
+        r = _run([self.ffmpeg, "-hide_banner", "-i", self.f], 30)
+        m = re.search(r"Video:.*?,\s*(\d{2,5})x(\d{2,5})", r.stderr or "")
+        sw, sh = (int(m.group(1)), int(m.group(2))) if m else (1920, 1080)
+        return self.w, max(2, round(self.w * sh / sw / 2) * 2)
+
+    def play(self, start: float = 0.0, on_end: Optional[Callable] = None) -> None:
+        self.stop()
+        self._stop.clear()
+        w, h = self._size()
+        self.h = h
+        cmd = [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-ss", f"{start:.3f}", "-i", self.f, "-an",
+               "-vf", f"fps={self.fps},scale={w}:{h}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+        self._proc = subprocess.Popen([str(x) for x in cmd], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                      stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        threading.Thread(target=self._pump, args=(w, h, start, on_end), daemon=True).start()
+
+    def _pump(self, w: int, h: int, start: float, on_end) -> None:
+        from PIL import Image
+        size, n, t0 = w * h * 3, 0, time.perf_counter()
+        proc = self._proc
+        while not self._stop.is_set() and proc is not None:
+            buf = proc.stdout.read(size)
+            if len(buf) < size:
+                break
+            n += 1
+            due = t0 + n / self.fps                              # tempo odtwarzania w czasie rzeczywistym
+            delay = due - time.perf_counter()
+            if delay > 0:
+                time.sleep(delay)
+            self.on_frame(Image.frombuffer("RGB", (w, h), buf, "raw", "RGB", 0, 1), start + n / self.fps)
+        if not self._stop.is_set() and on_end:
+            on_end()
+
+    def stop(self) -> None:
+        self._stop.set()
+        p, self._proc = self._proc, None
+        if p and p.poll() is None:
+            try:
+                p.kill()
+            except OSError:
+                pass
+
+
+# --------------------------------------------------------------------------- rejestrator (powtórka / nagrywanie)
+class Recorder:
+    """Zarządza procesem ffmpeg: tryb 'replay' (pętla segmentów) albo 'record' (ciągłe nagrywanie do pliku)."""
+
+    def __init__(self):
+        self.proc: Optional[subprocess.Popen] = None
+        self.mode = ""
+        self.out: Optional[Path] = None
+        self.enc = ""
+        self.cfg: dict = {}
+        self.started = 0.0
+        self.error = ""
+
+    @property
+    def running(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self, mode: str, cfg: dict) -> None:
+        ff = ffmpeg_exe()
+        if not ff:
+            raise RuntimeError("Brak ffmpeg - pobierz go najpierw.")
+        if self.running:
+            return
+        self.cfg, self.mode, self.error = dict(cfg), mode, ""
+        self.enc = cfg.get("encoder") or detect_encoder(ff)
+        kw = dict(fps=cfg.get("fps", 30), quality=cfg.get("quality", "normal"), height=cfg.get("height", 0),
+                  source=cfg.get("source", "desktop"), audio=cfg.get("audio", ""), input_args=cfg.get("input_args"))
+        if mode == "replay":
+            d = buffer_dir()
+            shutil.rmtree(d, ignore_errors=True)
+            d.mkdir(parents=True, exist_ok=True)
+            cmd = replay_command(ff, d, self.enc, seconds=cfg.get("seconds", 60), **kw)
+        else:
+            self.out = new_clip_path("Nagranie")
+            cmd = record_command(ff, self.out, self.enc, **kw)
+        log.info("Start nagrywania (%s, %s)", mode, self.enc)
+        self.proc = subprocess.Popen([str(x) for x in cmd], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                     creationflags=NO_WINDOW)
+        self.started = time.time()
+        time.sleep(0.8)
+        if self.proc.poll() is not None:                      # padło od razu (np. zły koder) - spróbuj procesorem
+            err = (self.proc.stderr.read() or b"").decode("utf-8", "replace")[-400:]
+            self.proc = None
+            if self.enc != "libx264":
+                log.warning("Koder %s nie działa (%s) - przełączam na procesor", self.enc, err)
+                self.cfg["encoder"] = "libx264"
+                return self.start(mode, self.cfg)
+            raise RuntimeError("Nagrywanie nie wystartowało: " + err)
+
+    def stop(self) -> Optional[Path]:
+        p, self.proc = self.proc, None
+        if not p:
+            return None
+        try:
+            if p.poll() is None and p.stdin:
+                p.stdin.write(b"q")                           # łagodne zakończenie - plik MP4 dostaje poprawny koniec
+                p.stdin.flush()
+        except OSError:
+            pass
+        try:
+            p.wait(timeout=12)
+        except subprocess.TimeoutExpired:
+            p.kill()
+        if self.mode == "record":
+            return self.out if self.out and self.out.exists() else None
+        return None
+
+    def save_replay(self) -> Path:
+        ff = ffmpeg_exe()
+        if not ff or self.mode != "replay" or not self.running:
+            raise RuntimeError("Powtórka nie jest włączona.")
+        return save_replay(ff, buffer_dir(), new_clip_path("Powtórka"), self.cfg.get("seconds", 60), bool(self.cfg.get("audio")))
+
+
+# --------------------------------------------------------------------------- skróty klawiszowe (RegisterHotKey - zwykłe API okna)
+VK = {f"F{i}": 0x70 + i - 1 for i in range(1, 13)}
+MODS = {"ALT": 0x1, "CTRL": 0x2, "SHIFT": 0x4}
+
+
+def parse_hotkey(text: str) -> Optional[tuple[int, int]]:
+    mods, vk = 0, None
+    for part in str(text).upper().replace(" ", "").split("+"):
+        if part in MODS:
+            mods |= MODS[part]
+        elif part in VK:
+            vk = VK[part]
+        elif len(part) == 1 and part.isalnum():
+            vk = ord(part)
+    return (mods, vk) if vk else None
+
+
+class Hotkeys:
+    """Wątek z pętlą komunikatów: skróty globalne działają także, gdy okno aplikacji jest w tle (np. w grze)."""
+
+    def __init__(self, bindings: dict[str, Callable[[], None]]):
+        self.bindings = bindings                 # {"F9": fn, "F10": fn}
+        self._tid = 0
+        self._t: Optional[threading.Thread] = None
+        self.failed: list[str] = []
+
+    def start(self) -> None:
+        if not NT or self._t:
+            return
+        self._t = threading.Thread(target=self._loop, daemon=True)
+        self._t.start()
+
+    def _loop(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+        u, k = ctypes.windll.user32, ctypes.windll.kernel32
+        self._tid = k.GetCurrentThreadId()
+        ids = {}
+        for i, (text, fn) in enumerate(self.bindings.items(), start=1):
+            parsed = parse_hotkey(text)
+            if parsed and u.RegisterHotKey(None, i, parsed[0] | 0x4000, parsed[1]):     # MOD_NOREPEAT
+                ids[i] = fn
+            else:
+                self.failed.append(text)
+        msg = wintypes.MSG()
+        while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            if msg.message == 0x0312 and msg.wParam in ids:                              # WM_HOTKEY
+                try:
+                    threading.Thread(target=ids[msg.wParam], daemon=True).start()
+                except Exception:
+                    log.debug("hotkey", exc_info=True)
+        for i in ids:
+            u.UnregisterHotKey(None, i)
+
+    def stop(self) -> None:
+        if NT and self._tid:
+            import ctypes
+            ctypes.windll.user32.PostThreadMessageW(self._tid, 0x0012, 0, 0)            # WM_QUIT
+        self._t = None
+
+
+def list_audio_devices(ffmpeg: Path) -> list[str]:
+    """Nazwy urządzeń audio DirectShow (mikrofon, „Stereo Mix” itp.) - do opcjonalnego dźwięku w klipach."""
+    if not NT:
+        return []
+    try:
+        r = _run([ffmpeg, "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"], 20)
+    except Exception:
+        return []
+    out, audio = [], False
+    for line in (r.stderr or "").splitlines():
+        if "DirectShow audio devices" in line:
+            audio = True
+        elif "DirectShow video devices" in line:
+            audio = False
+        m = re.search(r'"([^"]+)"', line)
+        if audio and m and "Alternative name" not in line:
+            out.append(m.group(1))
+    return out
