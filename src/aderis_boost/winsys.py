@@ -129,7 +129,7 @@ def disk_free() -> Optional[tuple[int, int]]:
 
 
 # --------------------------------------------------------------------------- RAM
-def trim_ram() -> dict:
+def trim_ram(progress=None) -> dict:
     """Prawdziwe zmniejszenie working-setów procesów (EmptyWorkingSet). Pomija Robloxa.
 
     Uwaga: Windows i tak oddaje pamięć na żądanie - efekt jest chwilowy, ale realny i mierzalny.
@@ -146,6 +146,7 @@ def trim_ram() -> dict:
         return {"ok": False, "msg": "Nie udało się wyliczyć procesów."}
     own = os.getpid()
     trimmed = 0
+    total = max(1, needed.value // ctypes.sizeof(wintypes.DWORD))
     for pid in arr[: needed.value // ctypes.sizeof(wintypes.DWORD)]:
         if pid in (0, 4, own):
             continue
@@ -159,6 +160,11 @@ def trim_ram() -> dict:
                 continue
             if psapi.EmptyWorkingSet(h):
                 trimmed += 1
+                if progress:
+                    try:
+                        progress(buf.value.rsplit(".", 1)[0], trimmed, total)
+                    except Exception:
+                        pass
         finally:
             k32.CloseHandle(h)
     time.sleep(0.4)

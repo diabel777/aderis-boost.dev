@@ -70,6 +70,39 @@ def circle(size: int = 72):
         return None
 
 
+DEFAULT_COLORS = ("#F4A62A", "#5865F2", "#3BA55D", "#ED4245", "#EB459E", "#1ABC9C", "#9B59B6", "#E67E22")
+
+
+def default_image(nick: str, size: int = 72, online: Optional[bool] = None):
+    """Domyślny awatar, gdy użytkownik nie ustawił własnego (jak w komunikatorach): logo Aderis na kolorowym tle.
+    Kolor zależy od nicku, więc ten sam użytkownik zawsze ma ten sam awatar."""
+    from PIL import Image, ImageDraw
+    big = size * 4
+    col = DEFAULT_COLORS[sum(ord(ch) for ch in (nick or "?")) % len(DEFAULT_COLORS)]
+    im = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.ellipse((0, 0, big - 1, big - 1), fill=col)
+    try:
+        logo = Image.open(paths.resource_dir() / "assets" / "logo_mark.png").convert("RGBA")
+        white = Image.new("RGBA", logo.size, (255, 255, 255, 255))
+        bright = logo.convert("RGB").point(lambda v: v).split()           # logo ma ciemne tło: maska = jasność koloru
+        from PIL import ImageChops
+        mask = ImageChops.lighter(ImageChops.lighter(bright[0], bright[1]), bright[2]).point(lambda v: max(0, min(255, (v - 40) * 4)))
+        white.putalpha(mask)                                       # biała sylwetka logo - jak ikona na kolorowym tle
+        lw = int(big * 0.58)
+        white = white.resize((lw, int(lw * logo.height / logo.width)), Image.LANCZOS)
+        im.alpha_composite(white, ((big - white.width) // 2, (big - white.height) // 2))
+    except Exception:
+        log.debug("logo do awatara", exc_info=True)
+    if online is not None:                                         # znacznik statusu w rogu
+        r = big // 6
+        cx = cy = big - r - big // 14
+        d = ImageDraw.Draw(im)
+        d.ellipse((cx - r - big // 28, cy - r - big // 28, cx + r + big // 28, cy + r + big // 28), fill=(24, 26, 31, 255))
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(52, 209, 122, 255) if online else (128, 132, 142, 255))
+    return im.resize((size, size), Image.LANCZOS)
+
+
 def to_data_url(png: bytes) -> str:
     return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
 

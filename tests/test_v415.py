@@ -54,3 +54,11 @@ def test_avatar_roundtrip(tmp_path, monkeypatch):
     bad.write_bytes(b"MZ")
     with pytest.raises(ValueError):
         av.process(bad)
+
+
+def test_default_avatar_is_stable_and_round():
+    from aderis_boost import avatar as av
+    a, b = av.default_image("diabel", 64), av.default_image("diabel", 64)
+    assert a.size == (64, 64) and a.tobytes() == b.tobytes()
+    assert a.getpixel((0, 0))[3] == 0 and a.getpixel((32, 8))[3] == 255
+    assert av.default_image("diabel", 64, online=True).tobytes() != a.tobytes()

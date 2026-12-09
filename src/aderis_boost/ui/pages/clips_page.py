@@ -278,7 +278,7 @@ class ClipsPage(Page):
         card.pack(fill="x")
         w.label(card, "Nagrywanie", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 0))
         w.label(card, f"Włącz powtórkę, a skrót {cfg['hk_save']} zapisze klip z ostatnich sekund - także gdy grasz (jak „Zapisz ostatnie 30 s” w konsolach). "
-                f"{cfg['hk_rec']} włącza i wyłącza zwykłe nagrywanie. Skróty zmienisz w Ustawieniach. Działa jak zwykły program do nagrywania ekranu: "
+                f"{cfg['hk_rec']} włącza i wyłącza zwykłe nagrywanie. Skrót zmienisz przyciskiem „Zmień skrót” obok. Działa jak zwykły program do nagrywania ekranu: "
                 "nie dotyka gier ani sterowników.", "small", c.muted, wraplength=720).pack(fill="x", padx=22, pady=(0, 6))
         _, r = w.setting_row(card, "Powtórka na żywo", "Stale zapamiętuje ostatnie sekundy ekranu (lekko obciąża kartę graficzną).")
         self.sw = w.switch(r, "", self._toggle_replay)
@@ -289,14 +289,16 @@ class ClipsPage(Page):
         om = w.option_menu(r, list(LENGTHS), lambda v: self._save_cfg(seconds=LENGTHS[v]), width=150)
         om.set(next((k for k, v in LENGTHS.items() if v == cfg["seconds"]), "60 s"))
         om.pack()
-        row = ctk.CTkFrame(card, fg_color="transparent")
-        row.pack(fill="x", padx=22, pady=(10, 6))
-        self.save_btn = w.button(row, f"Zapisz powtórkę ({cfg['hk_save']})", self._save_replay, "primary", height=42, width=240)
-        self.save_btn.pack(side="left")
-        self.rec_btn = w.button(row, f"Nagrywaj ({cfg['hk_rec']})", self._toggle_record, "ghost", height=42, width=190)
-        self.rec_btn.pack(side="left", padx=10)
-        self.status = w.label(row, "", "body", c.muted)
-        self.status.pack(side="left", padx=8)
+        for attr, key, text, cmd in (("save_btn", "hk_save", f"Zapisz powtórkę ({cfg['hk_save']})", self._save_replay),
+                                     ("rec_btn", "hk_rec", f"Nagrywaj ({cfg['hk_rec']})", self._toggle_record)):
+            row = ctk.CTkFrame(card, fg_color="transparent")
+            row.pack(fill="x", padx=22, pady=(8, 0))
+            b = w.button(row, text, cmd, "primary" if key == "hk_save" else "ghost", height=48, width=300)
+            b.pack(side="left")
+            setattr(self, attr, b)
+            w.button(row, "Zmień skrót", lambda k=key: self._capture(k), "ghost", height=48, width=130).pack(side="left", padx=10)
+        self.status = w.label(card, "", "body", c.muted)
+        self.status.pack(fill="x", padx=22, pady=(10, 0))
         w.label(card, "Szybkie profile:", "small", c.muted).pack(fill="x", padx=22, pady=(8, 0))
         pr = ctk.CTkFrame(card, fg_color="transparent")
         pr.pack(fill="x", padx=22, pady=(4, 18))
@@ -338,7 +340,7 @@ class ClipsPage(Page):
             if on:
                 _ensure_hotkeys()
                 if _state["hk"] and _state["hk"].failed:
-                    self.app.toast.show("Skrót " + ", ".join(_state["hk"].failed) + " jest zajęty przez inny program - zmień go w Ustawieniach.", "warn", 6000)
+                    self.app.toast.show("Skrót " + ", ".join(_state["hk"].failed) + " jest zajęty przez inny program - kliknij „Zmień skrót”.", "warn", 6000)
             self._status()
 
         def fail(e):

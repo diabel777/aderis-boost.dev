@@ -544,7 +544,52 @@ class App(ctk.CTk):
             for name in due:
                 self.run_auto_task(name)
 
+    def ram_dialog(self) -> None:
+        """Ręczne zwalnianie RAM z animowanym oknem (kości pamięci, licznik, nazwa procesu na żywo)."""
+        from .taskdialog import TaskDialog
+        from .. import benchmark
+        dlg = TaskDialog(self, "Zwolnij pamięć RAM", "ram")
+
+        def frac(m):
+            return 1 - m[1] / m[0] if m else 0.5
+
+        mem = winsys.memory_status()
+        if mem:
+            dlg.h_sub.configure(text=f"{(mem[0] - mem[1]) / 2**30:.1f} GB zajęte z {mem[0] / 2**30:.1f} GB")
+            dlg.memory(frac(mem), [{"slot": "RAM", "gb": round(mem[0] / 2**30), "now": 0}])
+        dlg.progress(0.02, "Przygotowuję…")
+        self.bg.run(benchmark.ram_modules, lambda mods: dlg.winfo_exists() and mods and dlg.memory(frac(mem), mods), lambda e: None)
+
+        def step(name, i, n):
+            self.bg.call(lambda: dlg.winfo_exists() and dlg.progress(min(0.95, i / max(1, n) * 3), f"Optymalizuję {name}"))
+
+        def work():
+            return winsys.trim_ram(progress=step), winsys.memory_status()
+
+        def done(res):
+            r, after = res
+            self.activity.add("ram", r.get("ok", False), "Zwolnienie pamięci RAM")
+            if not dlg.winfo_exists():
+                return
+            if not r.get("ok"):
+                dlg.finish(r.get("msg", "Nie udało się."))
+                return
+            if after:
+                dlg.memory(frac(after))
+                dlg.h_sub.configure(text=f"{(after[0] - after[1]) / 2**30:.1f} GB zajęte z {after[0] / 2**30:.1f} GB")
+            from ..cleaner import fmt_bytes
+            dlg.delta(f"-{fmt_bytes(r.get('freed', 0))}")
+            dlg.finish(f"Gotowe - zoptymalizowano {r.get('processes', 0)} procesów.")
+
+        def fail(e):
+            if dlg.winfo_exists():
+                dlg.finish(f"Błąd: {e}")
+        self.bg.run(work, done, fail)
+
     def run_auto_task(self, name: str, manual: bool = False, running: Optional[set] = None) -> None:
+        if manual and name == "ram":
+            self.ram_dialog()
+            return
         def work():
             run = running if running is not None else running_processes()
             return automation.run_task(name, self.settings, self.catalog, self.games, run)

@@ -212,11 +212,8 @@ class SettingsPage(Page):
         try:
             im = av.circle(72)
             if im is None:
-                from PIL import Image, ImageDraw
-                im = Image.new("RGBA", (144, 144), (0, 0, 0, 0))
-                d = ImageDraw.Draw(im)
-                d.ellipse((0, 0, 143, 143), fill=c.accent)
-                im = im.resize((72, 72), Image.LANCZOS)
+                from ... import cloud
+                im = av.default_image((cloud.load_account() or {}).get("nick", ""), 72, online=True)
             self._av_img = ctk.CTkImage(im, size=(72, 72))
             self._av_lbl.configure(image=self._av_img)
         except Exception:
