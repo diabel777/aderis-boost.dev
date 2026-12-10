@@ -157,11 +157,19 @@ class StatTile(ctk.CTkFrame):
 
 
 # --------------------------------------------------------------------------- dialogi
-def _center(win, parent, w: int, h: int):
+def place_over(win, parent, w: int, h: int) -> None:
+    """Rozmiar (w jednostkach aplikacji, skalowany DPI) i ŚRODEK nad oknem aplikacji - na tym samym monitorze, także gdy ma on
+    ujemne współrzędne (monitor na lewo/nad głównym). Pozycję ustawiamy bezpośrednio w Tk, bo CTk jej nie skaluje."""
+    import tkinter as _tk
+    win.geometry(f"{w}x{h}")
     parent.update_idletasks()
-    x = parent.winfo_rootx() + (parent.winfo_width() - w) // 2
-    y = parent.winfo_rooty() + (parent.winfo_height() - h) // 3
-    win.geometry(f"{w}x{h}+{max(0, x)}+{max(0, y)}")
+    try:
+        sc = float(win._get_window_scaling())
+    except Exception:
+        sc = 1.0
+    x = parent.winfo_rootx() + (parent.winfo_width() - round(w * sc)) // 2
+    y = parent.winfo_rooty() + max(24, (parent.winfo_height() - round(h * sc)) // 3)
+    _tk.Wm.wm_geometry(win, f"+{x}+{y}")
 
 
 def _dialog(parent, title: str, text: str, buttons: list[tuple[str, str, Any]], width: int = 460) -> Any:
@@ -191,7 +199,7 @@ def _dialog(parent, title: str, text: str, buttons: list[tuple[str, str, Any]], 
 
     top.update_idletasks()
     h = box.winfo_reqheight() + 32
-    _center(top, parent.winfo_toplevel(), width, h)
+    place_over(top, parent.winfo_toplevel(), width, h)
     try:
         top.wait_visibility()
         top.grab_set()

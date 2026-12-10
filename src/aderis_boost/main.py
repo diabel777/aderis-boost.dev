@@ -40,6 +40,29 @@ def acquire_single_instance(wait: float = 0.0) -> bool:
         time.sleep(0.25)
 
 
+def _want_admin() -> bool:
+    """Ustawienie „zawsze jako administrator” (domyślnie włączone)."""
+    try:
+        from .settings import Settings
+        return bool(Settings().get("always_admin", True))
+    except Exception:
+        return True
+
+
+def _ensure_admin() -> bool:
+    """Aplikacja ma działać jako administrator (pełne możliwości: wentylatory, podkręcanie, plan zasilania, usługi). Jeśli jeszcze
+    nie jest, prosimy Windows o podniesienie (UAC) i kończymy tę instancję. Odmowa w UAC = działamy dalej bez uprawnień."""
+    if os.name != "nt" or not getattr(sys, "frozen", False) or "--elevated" in sys.argv or "--no-elevate" in sys.argv:
+        return False
+    try:
+        from . import winsys
+        if winsys.is_admin() or not _want_admin():
+            return False
+        return bool(winsys.relaunch_as_admin(list(a for a in sys.argv[1:] if a != "--elevated")))
+    except Exception:
+        return False
+
+
 def _drop_admin() -> bool:
     """Aplikacja ma działać jako zwykły użytkownik. Jeśli wystartowała z uprawnieniami admina, a nikt o to nie prosił
     (brak --elevated), uruchamiamy ją ponownie przez Eksploratora (bez podniesienia) i kończymy tę instancję."""
@@ -63,7 +86,10 @@ def main() -> int:
     from . import migrate
     if migrate.needed() and migrate.run_from_app():            # stara nazwa -> nowa; nowy launcher już wystartował
         return 0
-    if _drop_admin():
+    if _ensure_admin():
+        logging.getLogger(__name__).info("Start bez uprawnień - uruchamiam ponownie jako administrator")
+        return 0
+    if not _want_admin() and _drop_admin():
         logging.getLogger(__name__).info("Start z uprawnieniami admina bez prośby - uruchamiam ponownie jako zwykły użytkownik")
         return 0
     if not acquire_single_instance(wait=8):

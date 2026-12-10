@@ -199,42 +199,13 @@ class DashboardPage(Page):
     # ------------------------------------------------------------------ szybka optymalizacja
     def quick(self) -> None:
         entries = [e for e in self.app.catalog if e.get("default")]
-        if not w.confirm(self, "Szybka optymalizacja",
-                         f"Wyczyścić cache {len(entries)} aplikacji i zwolnić pamięć RAM?\n"
-                         "Aplikacje, które są teraz uruchomione, zostaną pominięte.", "Optymalizuj"):
-            return
-        self.q_btn.configure(state="disabled")
-        self.q_res.configure(text="Czyszczenie…", text_color=c.muted)
-        self.q_bar.set(0)
 
-        def work():
-            def prog(i, n, r):
-                self.app.bg.call(self.q_bar.set, i / n * 0.9)
-            res = cleaner.clean(entries, progress=prog)
-            ram = winsys.trim_ram()
-            return res, ram
-
-        def done(out):
-            res, ram = out
-            freed = sum(r.size for r in res)
-            skipped = [r.name.split(" – ")[0] for r in res if r.error]
-            msg = f"Zwolniono {fmt_bytes(freed)} z dysku"
-            if ram.get("ok"):
-                msg += f" i {fmt_bytes(ram.get('freed', 0))} pamięci RAM"
-            msg += "."
-            if skipped:
-                msg += f"\nPominięto (uruchomione): {', '.join(dict.fromkeys(skipped))}."
-            self.q_bar.set(1)
-            self.q_res.configure(text=msg, text_color=c.success)
+        def after():
             self.q_btn.configure(state="normal")
-            self.app.toast.show(f"Gotowe - zwolniono {fmt_bytes(freed)}.", "ok")
             self._scan_cache()
-
-        def fail(e):
-            self.q_btn.configure(state="normal")
-            self.q_res.configure(text=f"Błąd: {e}", text_color=c.danger)
-
-        self.app.bg.run(work, done, fail)
+        self.app.clean_dialog(entries, f"Wyczyścić cache {len(entries)} aplikacji i zwolnić pamięć RAM?\n"
+                              "Aplikacje, które są teraz uruchomione, zostaną pominięte.", "Optymalizuj", with_ram=True, after=after,
+                              title="Szybka optymalizacja", before=lambda: self.q_btn.configure(state="disabled"))
 
     # ------------------------------------------------------------------ wynik kondycji
     def _refresh_score(self, force: bool = False) -> None:

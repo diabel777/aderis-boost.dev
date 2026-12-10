@@ -205,16 +205,7 @@ class SystemPage(Page):
         self.app.bg.run(work, done, fail)
 
     def ram(self) -> None:
-        self.out.configure(text="Zwalnianie pamięci…", text_color=c.muted)
-
-        def done(res):
-            if res.get("ok"):
-                self.out.configure(text=f"Gotowe: zwolniono {fmt_bytes(res.get('freed', 0))} "
-                                        f"(przetworzono {res.get('processes', 0)} procesów).", text_color=c.success)
-            else:
-                self.out.configure(text=res.get("msg", "Nie udało się zwolnić pamięci."), text_color=c.warning)
-
-        self.app.bg.run(winsys.trim_ram, done, lambda e: self.out.configure(text=f"Błąd: {e}", text_color=c.danger))
+        self.app.ram_dialog()
 
     def dns(self) -> None:
         def done(res):

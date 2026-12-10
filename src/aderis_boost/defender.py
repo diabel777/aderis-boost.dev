@@ -5,6 +5,7 @@ aplikacja daje do niego wygodny interfejs i dodatkowo sprawdza autostart pod ką
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional

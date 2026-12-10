@@ -205,7 +205,7 @@ class BackupsPage(Page):
         w.button(btns, "Anuluj", close, "ghost", width=100).pack(side="right")
         top.protocol("WM_DELETE_WINDOW", close)
         top.update_idletasks()
-        top.geometry(f"440x{box.winfo_reqheight() + 32}+{self.winfo_rootx() + 200}+{self.winfo_rooty() + 160}")
+        w.place_over(top, self.winfo_toplevel(), 440, box.winfo_reqheight() + 32)
         try:
             top.wait_visibility()
             top.grab_set()

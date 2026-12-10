@@ -14,7 +14,7 @@ import tkinter as tk
 
 import customtkinter as ctk
 
-from .. import automation, config, display, fan as fanmod, games as gamesmod, hw, paths, roblox, winsys
+from .. import automation, cleaner, config, display, fan as fanmod, games as gamesmod, hw, paths, roblox, winsys
 from ..cleaner import running_processes
 from ..ps import system_exe
 from ..security import SecurityError
@@ -193,7 +193,14 @@ class App(ctk.CTk):
         self.nav_indicator = ctk.CTkFrame(navwrap, width=1, height=1, corner_radius=0, fg_color=c.sidebar)   # (wskaźnik niewidoczny - zaznaczenie to kapsuła)
         self._nav_anim = anim.Animator()
         self._nav_col: dict[str, str] = {}
+        basic = ("dashboard", "games", "cleaner", "system", "diagnostics", "benchmark", "clips", "settings")
+        groups = {"dashboard": "NA START", "assistant": "NARZĘDZIA", "overclock": "DLA GRACZY", "antivirus": "SYSTEM"}
+        self._nav_more = bool(self.settings.get("nav_more", False))
+        self._nav_extra: list = []
         for pid, title, _cls in self.page_defs:
+            hdr = groups.get(pid)
+            if hdr and pid in basic:
+                w.label(navwrap, hdr, "small", c.muted, "bold").pack(fill="x", padx=24, pady=(6, 2))
             b = ctk.CTkButton(navwrap, text=title, anchor="w", height=31, corner_radius=16, font=font("body", "bold"),
                               fg_color=c.sidebar, hover=False, text_color=c.muted,
                               command=lambda p=pid: self.show_page(p))
@@ -202,6 +209,11 @@ class App(ctk.CTk):
             b.bind("<Leave>", lambda e, p=pid: self._nav_hover(p, False), add="+")
             self._nav[pid] = b
             self._nav_col[pid] = c.sidebar
+            if pid not in basic:
+                self._nav_extra.append(b)
+        self._more_btn = ctk.CTkButton(navwrap, text="", anchor="w", height=31, corner_radius=16, font=font("body", "bold"),
+                                       fg_color=c.sidebar, hover=False, text_color=c.accent2, command=self._toggle_more)
+        self._apply_more(first=True)
 
         # --- stopka z aktualizacją
         foot = w.card(side, fg_color=theme.blend(c.sidebar, "#FFFFFF", 0.04))
@@ -230,6 +242,26 @@ class App(ctk.CTk):
         self.container.grid(row=1, column=0, sticky="nsew")
         self.container.grid_columnconfigure(0, weight=1)
         self.container.grid_rowconfigure(0, weight=1)
+
+    def _apply_more(self, first: bool = False) -> None:
+        cur = self._current
+        for b in self._nav_extra:
+            b.pack_forget()
+        self._more_btn.pack_forget()
+        self._more_btn.configure(text="Mniej  ▴" if self._nav_more else "Więcej narzędzi  ▾")
+        self._more_btn.pack(fill="x", padx=12, pady=(4, 0))
+        if self._nav_more:
+            for b in self._nav_extra:
+                b.pack(fill="x", padx=12, pady=0)
+        if cur and cur in self._nav and self._nav[cur] in self._nav_extra and not self._nav_more:
+            self._nav_more = True
+            self._apply_more()
+
+    def _toggle_more(self) -> None:
+        self._nav_more = not self._nav_more
+        self.settings.set("nav_more", self._nav_more)
+        self.settings.save()
+        self._apply_more()
 
     def _nav_target(self, pid: str, hover: bool) -> str:
         if pid == self._current:
@@ -270,6 +302,9 @@ class App(ctk.CTk):
         page = self._pages[pid]
         page.tkraise()
         prev, self._current = self._current, pid
+        if pid in self._nav and self._nav[pid] in self._nav_extra and not self._nav_more:
+            self._nav_more = True
+            self._apply_more()
         self.h_title.configure(text=page.title)
         self.h_sub.configure(text=page.subtitle)
         for p in self._nav:
@@ -329,6 +364,16 @@ class App(ctk.CTk):
                 log.debug("cleanup_legacy", exc_info=True)
         self.after(45000, _legacy_cleanup)                     # dopiero gdy nowa aplikacja działa stabilnie
         self.bg.run(lambda: self.updater.cleanup_old(2))
+        if self.settings.get("oc_auto_on_start", False):
+            def _oc_auto():
+                from .. import overclock as oc
+                bk = dict(self.settings.get("oc_cpu_backup", {}) or {})
+                res = oc.auto_apply(bk)
+                if bk:
+                    self.settings.set("oc_cpu_backup", bk)
+                    self.settings.save()
+                return res
+            self.after(8000, lambda: self.bg.run(_oc_auto, lambda r: None if r[0] else self.toast.show(r[1], "warn", 6000)))
 
         def integ_done(res):
             self.integrity_result = res
@@ -356,6 +401,7 @@ class App(ctk.CTk):
             self._start_pad_keeper()
         self.after(3000, self._hw_tick)
         self.after(20000, self._auto_tick)
+        self.after(12000, self._clips_tick)
         self.after(90000, self._auto_backup_tick)
 
     def _auto_backup_tick(self) -> None:
@@ -544,11 +590,22 @@ class App(ctk.CTk):
             for name in due:
                 self.run_auto_task(name)
 
-    def ram_dialog(self) -> None:
-        """Ręczne zwalnianie RAM z animowanym oknem (kości pamięci, licznik, nazwa procesu na żywo)."""
+    def _clips_tick(self) -> None:
+        """Automatyczna powtórka po wykryciu gry (jeśli włączona w Klipach)."""
+        try:
+            if (self.settings.get("clips") or {}).get("auto_game"):
+                from .pages import clips_page
+                self.bg.run(lambda: clips_page.auto_game_tick(self), None, lambda e: None)
+        except Exception:
+            pass
+        self.after(12000, self._clips_tick)
+
+    def ram_dialog(self, ask: str = "", ok: str = "Zwolnij") -> None:
+        """Zwalnianie RAM w jednym oknie: (pytanie) → animacja kości pamięci → wynik i „Gotowe”."""
         from .taskdialog import TaskDialog
         from .. import benchmark
-        dlg = TaskDialog(self, "Zwolnij pamięć RAM", "ram")
+        from ..cleaner import fmt_bytes
+        dlg = TaskDialog(self, "Zwolnij pamięć RAM", "ram", ask=ask, ok=ok, on_start=lambda: start())
 
         def frac(m):
             return 1 - m[1] / m[0] if m else 0.5
@@ -557,34 +614,97 @@ class App(ctk.CTk):
         if mem:
             dlg.h_sub.configure(text=f"{(mem[0] - mem[1]) / 2**30:.1f} GB zajęte z {mem[0] / 2**30:.1f} GB")
             dlg.memory(frac(mem), [{"slot": "RAM", "gb": round(mem[0] / 2**30), "now": 0}])
-        dlg.progress(0.02, "Przygotowuję…")
-        self.bg.run(benchmark.ram_modules, lambda mods: dlg.winfo_exists() and mods and dlg.memory(frac(mem), mods), lambda e: None)
 
-        def step(name, i, n):
-            self.bg.call(lambda: dlg.winfo_exists() and dlg.progress(min(0.95, i / max(1, n) * 3), f"Optymalizuję {name}"))
+        def start():
+            dlg.progress(0.02, "Przygotowuję…")
+            self.bg.run(benchmark.ram_modules, lambda mods: dlg.winfo_exists() and mods and dlg.memory(frac(mem), mods), lambda e: None)
 
-        def work():
-            return winsys.trim_ram(progress=step), winsys.memory_status()
+            def step(name, i, n):
+                self.bg.call(lambda: dlg.winfo_exists() and dlg.progress(min(0.95, i / max(1, n) * 3), f"Optymalizuję {name}"))
 
-        def done(res):
-            r, after = res
-            self.activity.add("ram", r.get("ok", False), "Zwolnienie pamięci RAM")
-            if not dlg.winfo_exists():
-                return
-            if not r.get("ok"):
-                dlg.finish(r.get("msg", "Nie udało się."))
-                return
-            if after:
-                dlg.memory(frac(after))
-                dlg.h_sub.configure(text=f"{(after[0] - after[1]) / 2**30:.1f} GB zajęte z {after[0] / 2**30:.1f} GB")
-            from ..cleaner import fmt_bytes
-            dlg.delta(f"-{fmt_bytes(r.get('freed', 0))}")
-            dlg.finish(f"Gotowe - zoptymalizowano {r.get('processes', 0)} procesów.")
+            def work():
+                return winsys.trim_ram(progress=step), winsys.memory_status()
 
-        def fail(e):
-            if dlg.winfo_exists():
-                dlg.finish(f"Błąd: {e}")
-        self.bg.run(work, done, fail)
+            def done(res):
+                r, after = res
+                self.activity.add("ram", r.get("ok", False), "Zwolnienie pamięci RAM")
+                if not dlg.winfo_exists():
+                    return
+                if not r.get("ok"):
+                    dlg.finish(r.get("msg", "Nie udało się."))
+                    return
+                if after:
+                    dlg.memory(frac(after))
+                    dlg.h_sub.configure(text=f"{(after[0] - after[1]) / 2**30:.1f} GB zajęte z {after[0] / 2**30:.1f} GB")
+                dlg.delta(f"-{fmt_bytes(r.get('freed', 0))}")
+                dlg.finish(f"Gotowe - zoptymalizowano {r.get('processes', 0)} procesów.")
+
+            def fail(e):
+                if dlg.winfo_exists():
+                    dlg.finish(f"Błąd: {e}")
+            self.bg.run(work, done, fail)
+        if not ask:
+            start()
+
+    def clean_dialog(self, entries: list, ask: str, ok: str = "Wyczyść", with_ram: bool = False, after: Optional[Callable] = None,
+                     title: str = "Czyszczenie", before: Optional[Callable] = None) -> None:
+        """Czyszczenie cache w jednym oknie: pytanie → pierścień dysku z dziennikiem → wynik i „Gotowe”."""
+        import os
+        import shutil
+        from .taskdialog import TaskDialog
+        from ..cleaner import fmt_bytes
+        dlg = TaskDialog(self, title, "disk", ask=ask, ok=ok, on_start=lambda: start())
+        try:
+            du = shutil.disk_usage("C:\\" if os.name == "nt" else "/")
+            dlg.disk(du.used / du.total, "C:")
+            dlg.h_sub.configure(text=f"{du.used / 2**30:.1f} GB zajęte z {du.total / 2**30:.1f} GB")
+        except OSError:
+            dlg.disk(0.5, "C:")
+        state = {"freed": 0}
+
+        def start():
+            if before:
+                before()
+            dlg.progress(0.02, "Skanuję…")
+
+            def step(i, n, r):
+                def ui():
+                    if not dlg.winfo_exists():
+                        return
+                    state["freed"] += r.size
+                    dlg.progress(i / n * (0.9 if with_ram else 0.98), r.name)
+                    dlg.delta(f"-{fmt_bytes(state['freed'])}")
+                    dlg.log(("Pominięto (uruchomione): " if r.error else "Wyczyszczono: ") + r.name + ("" if r.error else f" - {fmt_bytes(r.size)}"))
+                self.bg.call(ui)
+
+            def work():
+                res = cleaner.clean(entries, progress=step)
+                ram = winsys.trim_ram() if with_ram else None
+                return res, ram
+
+            def done(out):
+                res, ram = out
+                freed = sum(r.size for r in res)
+                skipped = sum(r.skipped for r in res)
+                blocked = [r.name.split(" – ")[0] for r in res if r.error]
+                self.activity.add("clean", True, f"Wyczyszczono {fmt_bytes(freed)}")
+                if dlg.winfo_exists():
+                    dlg.delta(f"-{fmt_bytes(freed)}")
+                    dlg.chip_text(f"-{fmt_bytes(freed)}")
+                    if ram and ram.get("ok"):
+                        dlg.log(f"Pamięć RAM: zwolniono {fmt_bytes(ram.get('freed', 0))}.")
+                    dlg.log(f"Razem z dysku: {fmt_bytes(freed)}" + (f", pominięto {skipped} plików w użyciu" if skipped else "") + "."
+                            + (f" Uruchomione (pominięte): {', '.join(dict.fromkeys(blocked))}." if blocked else ""))
+                    dlg.finish("Gotowe.")
+                if after:
+                    after()
+
+            def fail(e):
+                if dlg.winfo_exists():
+                    dlg.finish(f"Błąd: {e}")
+                if after:
+                    after()
+            self.bg.run(work, done, fail)
 
     def run_auto_task(self, name: str, manual: bool = False, running: Optional[set] = None) -> None:
         if manual and name == "ram":

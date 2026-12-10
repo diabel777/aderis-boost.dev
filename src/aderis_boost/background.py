@@ -23,9 +23,29 @@ def autostart_command(launcher: Path) -> str:
     return f'"{launcher}" --background'
 
 
+TASK_NAME = "AderisBoost Autostart"
+
+
+def _schtasks(*args: str) -> tuple[int, str]:
+    import subprocess
+    from .ps import system_exe
+    try:
+        r = subprocess.run([system_exe("schtasks"), *args], capture_output=True, text=True, errors="ignore", timeout=30,
+                           creationflags=0x08000000)
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    except Exception as e:  # noqa: BLE001
+        return 1, str(e)
+
+
+def _task_exists() -> bool:
+    return NT and _schtasks("/Query", "/TN", TASK_NAME)[0] == 0
+
+
 def autostart_enabled() -> bool:
     if not NT:
         return False
+    if _task_exists():
+        return True
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
@@ -35,26 +55,46 @@ def autostart_enabled() -> bool:
         return False
 
 
+def _set_run_key(enabled: bool, command: str = "") -> bool:
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if enabled:
+            winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, command)
+        else:
+            try:
+                winreg.DeleteValue(k, RUN_NAME)
+            except FileNotFoundError:
+                pass
+    return True
+
+
 def set_autostart(enabled: bool, launcher: Optional[Path] = None) -> bool:
+    """Autostart. Gdy aplikacja ma działać jako administrator i już nim jest, tworzymy zadanie harmonogramu z najwyższymi
+    uprawnieniami - wtedy start z Windows jest bez pytania UAC. W innym razie zwykły wpis w rejestrze."""
     if not NT:
         return False
     try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
-            if enabled:
-                if launcher is None:
-                    from . import paths
-                    from .install import launcher_path
-                    launcher = launcher_path(paths.install_root())
-                winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, autostart_command(launcher))
-            else:
-                try:
-                    winreg.DeleteValue(k, RUN_NAME)
-                except FileNotFoundError:
-                    pass
-        return True
+        if not enabled:
+            _schtasks("/Delete", "/TN", TASK_NAME, "/F")
+            _set_run_key(False)
+            return True
+        if launcher is None:
+            from . import paths
+            from .install import launcher_path
+            launcher = launcher_path(paths.install_root())
+        cmd = autostart_command(launcher)
+        from . import winsys
+        from .settings import Settings
+        if winsys.is_admin() and Settings().get("always_admin", True):
+            rc, out = _schtasks("/Create", "/TN", TASK_NAME, "/TR", cmd, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F")
+            if rc == 0:
+                _set_run_key(False)                       # nie dublujemy startu
+                return True
+            log.warning("Zadanie autostartu nie powstało: %s", out.strip()[:200])
+        _schtasks("/Delete", "/TN", TASK_NAME, "/F")
+        return _set_run_key(True, cmd)
     except OSError:
-        log.warning("Autostart: zapis do rejestru nie powiódł się", exc_info=True)
+        log.warning("Autostart: zapis nie powiódł się", exc_info=True)
         return False
 
 

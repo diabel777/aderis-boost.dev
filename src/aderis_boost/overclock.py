@@ -30,10 +30,10 @@ def gpu_state(idx: int = 0) -> Optional[dict]:
         return None
     h, lib = n.handles[idx], n.lib
     out = {"name": "", "power_w": None, "limit_w": None, "default_w": None, "min_w": None, "max_w": None,
-           "core_off": None, "mem_off": None, "can_power": False, "can_offset": False}
+           "core_off": None, "mem_off": None, "temp_c": None, "can_power": False, "can_offset": False}
     s = n.sample(idx)
     if s:
-        out["name"], out["power_w"] = s.name, s.power_w
+        out["name"], out["power_w"], out["temp_c"] = s.name, s.power_w, s.temp
     def mw(fn):
         try:
             v = ctypes.c_uint()
@@ -169,3 +169,61 @@ def ram_verdict(mods: list) -> dict:
                 "text": f"Pamięć pracuje z {m['now']} MT/s, a kości są na {m['rated']} MT/s. Profil EXPO/XMP jest wyłączony - włącz go w BIOS-ie, "
                         "to najbezpieczniejsze „podkręcenie” RAM-u."}
     return {"state": "ok", "text": f"Pamięć pracuje z pełną deklarowaną prędkością ({mods[0]['now']} MT/s)."}
+
+
+# --------------------------------------------------------------------------- AUTO
+# Bezpieczny, zachowawczy profil. Wszystko po stronie karty znika po restarcie, a CPU to zwykły plan zasilania.
+AUTO_CORE, AUTO_MEM = 60, 200
+
+
+def auto_plan(st: Optional[dict]) -> dict:
+    """Co zrobi tryb automatyczny (do pokazania użytkownikowi przed i po)."""
+    plan = {"cpu": {"boost": 2, "min": 100, "max": 100, "park": 100}, "gpu": None}
+    if st and st.get("can_power"):
+        gp = {"power": None, "core": None, "mem": None}
+        target = min(st["max_w"], (st["default_w"] or st["limit_w"]) * 1.10)
+        gp["power"] = round(clamp(target, st["min_w"], st["max_w"]))
+        if st.get("can_offset"):
+            gp["core"], gp["mem"] = AUTO_CORE, AUTO_MEM
+        plan["gpu"] = gp
+    return plan
+
+
+def auto_apply(backup: dict, log=None, max_temp: float = 82.0) -> tuple[bool, str]:
+    """Jedno kliknięcie: plan procesora na wydajność + łagodne ustawienia karty NVIDIA, z odczytem temperatury i cofnięciem w razie problemu."""
+    say = log or (lambda _m: None)
+    parts: list[str] = []
+    ok_all = True
+    say("Sprawdzam kartę graficzną…")
+    st = gpu_state()
+    if st is not None and (st.get("temp_c") or 0) > max_temp - 7:
+        return False, f"Karta jest już gorąca ({st['temp_c']:.0f}°C) - poczekaj aż ostygnie i spróbuj ponownie."
+    plan = auto_plan(st)
+    say("Ustawiam procesor na pełną wydajność…")
+    ok, msg = cpu_apply(plan["cpu"], backup)
+    ok_all &= ok
+    parts.append(msg)
+    g = plan["gpu"]
+    if g:
+        say("Ustawiam limit mocy karty…")
+        ok, msg = set_power_limit(g["power"])
+        ok_all &= ok
+        parts.append(msg)
+        if g["core"] is not None:
+            say("Ustawiam delikatne podkręcenie karty…")
+            ok, msg = set_offsets(g["core"], g["mem"])
+            ok_all &= ok
+            parts.append(msg)
+        st2 = gpu_state()
+        if st2 and (st2.get("temp_c") or 0) > max_temp:
+            reset_gpu()
+            return False, "Karta zrobiła się zbyt gorąca - cofnąłem ustawienia karty do domyślnych."
+    else:
+        parts.append("Karty NVIDIA do podkręcenia nie wykryto - ustawiłem tylko procesor.")
+    return ok_all, " ".join(parts)
+
+
+def auto_undo(backup: dict) -> tuple[bool, str]:
+    a = reset_gpu() if gpu_state() is not None else (True, "")
+    b = cpu_revert(backup) if backup else (True, "")
+    return a[0] and b[0], " ".join(x for x in (a[1], b[1]) if x) or "Nic do cofnięcia."

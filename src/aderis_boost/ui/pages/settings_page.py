@@ -88,6 +88,18 @@ class SettingsPage(Page):
                  command=lambda: app.settings.set("background", self.bg_var.get())).pack(anchor="w", padx=22, pady=(10, 2))
         w.switch(bc, "Uruchamiaj razem z Windows (od razu w tle)", variable=self.auto_var,
                  command=lambda: (background.set_autostart(self.auto_var.get()) or None)).pack(anchor="w", padx=22, pady=(2, 8))
+        self.adm_var = tk.BooleanVar(value=bool(app.settings.get("always_admin", True)))
+
+        def adm_changed():
+            app.settings.set("always_admin", self.adm_var.get())
+            app.settings.save()
+            if self.auto_var.get():                      # autostart zależy od trybu (zadanie z uprawnieniami albo wpis w rejestrze)
+                background.set_autostart(True)
+        w.switch(bc, "Zawsze uruchamiaj jako administrator (zalecane - pełne możliwości)", variable=self.adm_var,
+                 command=adm_changed).pack(anchor="w", padx=22, pady=(2, 2))
+        w.label(bc, "Tryb administratora potrzebny jest m.in. do wentylatorów, podkręcania i planu zasilania. Windows zapyta o zgodę (UAC) "
+                    "przy ręcznym starcie; start razem z Windows odbywa się bez pytania.", "small", c.muted,
+                wraplength=700).pack(fill="x", padx=22, pady=(0, 8))
         fr = ctk.CTkFrame(bc, fg_color="transparent")
         fr.pack(fill="x", padx=22, pady=(0, 16))
         w.button(fr, "Napraw skróty i ikonę", self.repair_shortcuts, "ghost", height=34, width=200).pack(side="left")
@@ -382,7 +394,7 @@ class SettingsPage(Page):
             self.app.bg.run(work, done, fail)
 
         top.update_idletasks()
-        w._center(top, self.winfo_toplevel(), 500, box.winfo_reqheight() + 32)
+        w.place_over(top, self.winfo_toplevel(), 500, box.winfo_reqheight() + 32)
         try:
             top.after(50, lambda: (top.lift(), top.focus_force(), top.grab_set()))
         except Exception:

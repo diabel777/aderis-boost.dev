@@ -62,3 +62,12 @@ def test_default_avatar_is_stable_and_round():
     assert a.size == (64, 64) and a.tobytes() == b.tobytes()
     assert a.getpixel((0, 0))[3] == 0 and a.getpixel((32, 8))[3] == 255
     assert av.default_image("diabel", 64, online=True).tobytes() != a.tobytes()
+
+
+def test_auto_plan_and_no_gpu():
+    from aderis_boost import overclock as oc
+    p = oc.auto_plan(None)
+    assert p["gpu"] is None and p["cpu"]["max"] == 100
+    st = {"can_power": True, "can_offset": True, "min_w": 100, "max_w": 200, "default_w": 150, "limit_w": 150}
+    g = oc.auto_plan(st)["gpu"]
+    assert 150 <= g["power"] <= 200 and 0 < g["core"] <= 100

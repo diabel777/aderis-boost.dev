@@ -143,64 +143,11 @@ class CleanerPage(Page):
             self.app.toast.show("Zaznacz co najmniej jedną pozycję.", "warn")
             return
         est = sum(self.results[e["id"]].size for e in sel if e["id"] in self.results and not self.results[e["id"]].blocked_by)
-        if not w.confirm(self, "Wyczyść zaznaczone",
-                         f"Wyczyścić cache {len(sel)} pozycji (ok. {fmt_bytes(est)})?\n"
-                         "Hasła, historia i zalogowane sesje nie są usuwane. Uruchomione aplikacje zostaną pominięte.",
-                         "Wyczyść"):
-            return
-        self._lock(True)
-        self.bar.set(0)
-        import os
-        import shutil
-        from ..taskdialog import TaskDialog
-        dlg = TaskDialog(self.app, "Czyszczenie", "disk")
-        try:
-            du = shutil.disk_usage("C:\\" if os.name == "nt" else "/")
-            dlg.disk(du.used / du.total, "C:")
-            dlg.h_sub.configure(text=f"{du.used / 2**30:.1f} GB zajęte z {du.total / 2**30:.1f} GB")
-        except OSError:
-            dlg.disk(0.5, "C:")
-        dlg.progress(0.02, "Skanuję…")
-        state = {"freed": 0}
 
-        def step(i, n, r):
-            def ui():
-                if not dlg.winfo_exists():
-                    return
-                state["freed"] += r.size
-                dlg.progress(i / n * 0.98, r.name)
-                dlg.delta(f"-{fmt_bytes(state['freed'])}")
-                dlg.log(("Pominięto (zajęte): " if r.error else "Wyczyszczono: ") + r.name + ("" if r.error else f" - {fmt_bytes(r.size)}"))
-            self.app.bg.call(ui)
-
-        def work():
-            res = cleaner.clean(sel, progress=lambda i, n, r: (self.app.bg.call(self.bar.set, i / n), step(i, n, r)))
-            return res
-
-        def done(res):
-            freed = sum(r.size for r in res)
-            skipped = sum(r.skipped for r in res)
-            blocked = [r.name.split(" – ")[0] for r in res if r.error]
-            msg = f"Zwolniono {fmt_bytes(freed)}."
-            if blocked:
-                msg += f"\nPominięto uruchomione: {', '.join(dict.fromkeys(blocked))}."
-            if skipped:
-                msg += f"\n{skipped} plików było w użyciu i zostało pominiętych."
-            if dlg.winfo_exists():
-                dlg.delta(f"-{fmt_bytes(freed)}")
-                dlg.chip_text(f"-{fmt_bytes(freed)}")
-                dlg.log(f"Razem: {fmt_bytes(freed)}, pominięto {skipped} plików w użyciu." + (f" Zajęte: {', '.join(dict.fromkeys(blocked))}." if blocked else ""))
-                dlg.finish("Czyszczenie zakończone.")
-            else:
-                self.app.toast.show(msg, "ok", 6500)
+        def after():
             self._lock(False)
             self._scanned = False
             self.scan()
-
-        def fail(e):
-            self._lock(False)
-            if dlg.winfo_exists():
-                dlg.finish(f"Błąd: {e}")
-            self.app.toast.show(f"Błąd czyszczenia: {e}", "err")
-
-        self.app.bg.run(work, done, fail)
+        self.app.clean_dialog(sel, f"Wyczyścić cache {len(sel)} pozycji (ok. {fmt_bytes(est)})?\n"
+                              "Hasła, historia i zalogowane sesje nie są usuwane. Uruchomione aplikacje zostaną pominięte.",
+                              "Wyczyść", after=after, before=lambda: self._lock(True))

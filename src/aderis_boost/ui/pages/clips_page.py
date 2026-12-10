@@ -8,7 +8,7 @@ from pathlib import Path
 import customtkinter as ctk
 
 from ... import clips as cl
-from .. import theme, widgets as w
+from .. import overlay, theme, widgets as w
 from ..app import Page
 from ..theme import c
 
@@ -28,7 +28,7 @@ PRESETS = {"Płynna gra": {"fps": 60, "height": 1080, "quality": "normal"},
 SPEEDS = {"0,5x": 0.5, "1x": 1.0, "1,5x": 1.5, "2x": 2.0, "4x": 4.0}
 EXPORT_RES = {"Jak oryginał": 0, "1080p": 1080, "720p": 720, "480p": 480}
 VOLUMES = {"Bez zmian": 1.0, "50%": 0.5, "150%": 1.5, "Wyciszony": 0.0}
-DEFAULT_HK = {"hk_save": "F9", "hk_rec": "F10"}
+DEFAULT_HK = {"hk_save": "F9", "hk_rec": "F10", "hk_shot": "F8"}
 
 
 def _fmt(t: float) -> str:
@@ -51,13 +51,23 @@ def _cfg(app) -> dict:
     return {"seconds": s.get("seconds", 60), "quality": s.get("quality", "normal"), "height": s.get("height", 1080), "fps": fps,
             "audio": s.get("audio", ""), "replay": s.get("replay", False), "codec": s.get("codec", "h264"),
             "limit_gb": s.get("limit_gb", 0), "hk_save": s.get("hk_save", DEFAULT_HK["hk_save"]), "hk_rec": s.get("hk_rec", DEFAULT_HK["hk_rec"]),
-            "input_args": cl.capture_input(fps, "desktop", bool(s.get("cursor", False)), rect)}
+            "hk_shot": s.get("hk_shot", DEFAULT_HK["hk_shot"]), "sound": s.get("sound", True), "overlay": s.get("overlay", True),
+            "auto_game": s.get("auto_game", False), "fav": set(s.get("fav", [])),
+            "input_args": cl.capture_input(fps, "desktop", bool(s.get("cursor", False)), rect),
+            "shot_args": cl.capture_input(1, "desktop", bool(s.get("cursor", False)), rect)}
 
 
 def _toast(msg: str, kind: str = "ok") -> None:
+    """Komunikat z wątku skrótu: toast w aplikacji + dźwięk i nakładka na ekranie (żeby mieć pewność, że klip się zapisał)."""
     app = _state["app"]
-    if app:
-        app.bg.call(lambda: app.toast.show(msg, kind, 4000))
+    if not app:
+        return
+    cfg = _cfg(app)
+
+    def ui():
+        app.toast.show(msg, kind, 4000)
+        overlay.notify(app, msg, kind, cfg["sound"], cfg["overlay"])
+    app.bg.call(ui)
 
 
 def _refresh_page() -> None:
@@ -69,7 +79,8 @@ def _refresh_page() -> None:
 
 def _after_save() -> None:
     try:
-        gone = cl.prune(_cfg(_state["app"])["limit_gb"])
+        cfg = _cfg(_state["app"])
+        gone = cl.prune(cfg["limit_gb"], cfg["fav"])
         if gone:
             _toast(f"Limit miejsca: usunięto {len(gone)} najstarszych klipów.", "info")
     except Exception:
@@ -103,14 +114,58 @@ def _hk_record() -> None:
         _toast(str(e), "err")
 
 
+def _hk_shot() -> None:
+    app = _state["app"]
+    ff = cl.ffmpeg_exe()
+    if not ff:
+        _toast("Najpierw pobierz moduł wideo.", "warn")
+        return
+    try:
+        p = cl.screenshot(ff, _cfg(app)["shot_args"])
+        _toast(f"Zrzut zapisany: {p.name}")
+    except Exception as e:  # noqa: BLE001
+        _toast(str(e), "err")
+
+
 def _ensure_hotkeys(restart: bool = False) -> None:
     if restart and _state["hk"] is not None:
         _state["hk"].stop()
         _state["hk"] = None
     if _state["hk"] is None:
         cfg = _cfg(_state["app"])
-        _state["hk"] = cl.Hotkeys({cfg["hk_save"]: _hk_save, cfg["hk_rec"]: _hk_record})
+        _state["hk"] = cl.Hotkeys({cfg["hk_save"]: _hk_save, cfg["hk_rec"]: _hk_record, cfg["hk_shot"]: _hk_shot})
         _state["hk"].start()
+
+
+def auto_game_tick(app) -> None:
+    """Wołane co kilkanaście sekund przez aplikację (w wątku tła). Gdy uruchomisz grę z katalogu, sama włącza powtórkę (jak Medal),
+    a po zamknięciu gry ją wyłącza. Nazwa gry trafia do nazwy klipów."""
+    _state["app"] = app
+    cfg = _cfg(app)
+    if not cfg["auto_game"] or not cl.ffmpeg_exe():
+        return
+    from ... import games as gamesmod
+    from ...cleaner import running_processes
+    live = gamesmod.running_game_exes(app.games, running_processes())
+    rec = _state["rec"]
+    game = live[0].get("name", "") if live else ""
+    if game and not rec.running:
+        try:
+            cl.current_game = game
+            rec.start("replay", cfg)
+            _state["auto_started"] = True
+            _ensure_hotkeys()
+            _toast(f"Powtórka włączona: {game} ({cfg['hk_save']} zapisuje klip)", "info")
+            _refresh_page()
+        except Exception as e:  # noqa: BLE001
+            log.warning("auto-powtórka: %s", e)
+    elif game and rec.running:
+        cl.current_game = game
+    elif not game and _state.get("auto_started") and rec.running and rec.mode == "replay":
+        rec.stop()
+        _state["auto_started"] = False
+        cl.current_game = ""
+        _refresh_page()
 
 
 class Timeline(tk.Canvas):
@@ -119,7 +174,8 @@ class Timeline(tk.Canvas):
     PAD = 12
 
     def __init__(self, master, on_seek, on_range, **kw):
-        super().__init__(master, height=58, bg=c.card, highlightthickness=0, **kw)
+        super().__init__(master, height=100, bg=c.card, highlightthickness=0, **kw)
+        self._strip, self._strip_tk, self._strip_w = None, None, 0
         self.on_seek, self.on_range = on_seek, on_range
         self.dur, self.a, self.b, self.pos = 1.0, 0.0, 1.0, 0.0
         self._drag = None
@@ -138,18 +194,40 @@ class Timeline(tk.Canvas):
     def _t(self, x: float) -> float:
         return max(0.0, min(self.dur, (x - self.PAD) / max(1, self.winfo_width() - 2 * self.PAD) * self.dur))
 
+    def set_strip(self, img) -> None:
+        """Pasek miniatur klipu (PIL.Image) rysowany pod zaznaczeniem."""
+        self._strip, self._strip_tk, self._strip_w = img, None, 0
+        self.redraw()
+
+    def _strip_image(self, width: int, height: int):
+        if self._strip is None:
+            return None
+        if self._strip_tk is None or self._strip_w != width:
+            from PIL import Image, ImageTk
+            self._strip_tk = ImageTk.PhotoImage(self._strip.resize((width, height), Image.BILINEAR))
+            self._strip_w = width
+        return self._strip_tk
+
     def redraw(self) -> None:
         self.delete("all")
         wd = max(self.winfo_width(), 100)
-        self.create_rectangle(self.PAD, 22, wd - self.PAD, 36, fill=theme.blend(c.card, "#FFFFFF", 0.12), outline="")
-        self.create_rectangle(self._x(self.a), 22, self._x(self.b), 36, fill=c.accent, outline="")
-        for t, tag in ((self.a, "a"), (self.b, "b")):
+        x0, x1, y0, y1 = self.PAD, wd - self.PAD, 20, 68
+        im = self._strip_image(max(10, x1 - x0), y1 - y0)
+        if im:
+            self.create_image(x0, y0, image=im, anchor="nw")
+        else:
+            self.create_rectangle(x0, y0, x1, y1, fill=theme.blend(c.card, "#FFFFFF", 0.12), outline="")
+        xa, xb = self._x(self.a), self._x(self.b)
+        self.create_rectangle(x0, y0, xa, y1, fill="#000000", outline="", stipple="gray50")      # poza zaznaczeniem - przygaszone
+        self.create_rectangle(xb, y0, x1, y1, fill="#000000", outline="", stipple="gray50")
+        self.create_rectangle(xa, y0 - 2, xb, y1 + 2, outline=c.accent, width=2)
+        for t in (self.a, self.b):
             x = self._x(t)
-            self.create_rectangle(x - 4, 16, x + 4, 42, fill="#FFFFFF", outline="", tags=tag)
+            self.create_rectangle(x - 5, y0 - 6, x + 5, y1 + 6, fill=c.accent, outline="#FFFFFF")
         x = self._x(self.pos)
-        self.create_line(x, 8, x, 50, fill="#FF4D6D", width=2)
-        self.create_text(self._x(self.a), 52, text=_fmt(self.a), fill=c.muted, font=("Segoe UI", 8))
-        self.create_text(self._x(self.b), 52, text=_fmt(self.b), fill=c.muted, font=("Segoe UI", 8))
+        self.create_line(x, 10, x, y1 + 8, fill="#FF4D6D", width=2)
+        self.create_text(xa, y1 + 18, text=_fmt(self.a), fill=c.muted, font=("Segoe UI", 8))
+        self.create_text(xb, y1 + 18, text=_fmt(self.b), fill=c.muted, font=("Segoe UI", 8))
 
     def _down(self, e) -> None:
         if abs(e.x - self._x(self.a)) < 9:
@@ -262,6 +340,12 @@ class ClipsPage(Page):
         self.app.settings.set("clips", s)
         self.app.settings.save()
 
+    def _status_safe(self) -> None:
+        try:
+            self._status()
+        except Exception:
+            pass
+
     def _need_ffmpeg(self) -> bool:
         if cl.ffmpeg_exe():
             return True
@@ -315,8 +399,12 @@ class ClipsPage(Page):
         r = self.rec
         cfg = _cfg(self.app)
         if r.running:
-            self.status.configure(text=("● Powtórka włączona" if r.mode == "replay" else "● Nagrywanie…") + f" ({r.enc})", text_color=c.success)
+            game = f" - {cl.current_game}" if cl.current_game else ""
+            self.status.configure(text=("● Powtórka włączona" if r.mode == "replay" else "● Nagrywanie…") + game + f" ({r.enc})", text_color=c.success)
             self.rec_btn.configure(text=(f"Stop ({cfg['hk_rec']})" if r.mode == "record" else f"Nagrywaj ({cfg['hk_rec']})"))
+        elif cfg["auto_game"]:
+            self.status.configure(text="Czekam na grę… (powtórka włączy się sama po jej uruchomieniu)", text_color=c.muted)
+            self.rec_btn.configure(text=f"Nagrywaj ({cfg['hk_rec']})")
         else:
             self.status.configure(text=r.error or "Wyłączone", text_color=c.muted)
             self.rec_btn.configure(text=f"Nagrywaj ({cfg['hk_rec']})")
@@ -399,10 +487,25 @@ class ClipsPage(Page):
         k.pack(fill="x")
         w.label(k, "Skróty klawiszowe", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 0))
         w.label(k, "Kliknij przycisk i naciśnij nowy skrót (np. F8, Ctrl+F9). Działa globalnie - także w grze.", "small", c.muted).pack(fill="x", padx=22)
-        for key, title in (("hk_save", "Zapisz powtórkę"), ("hk_rec", "Start / stop nagrywania")):
+        for key, title in (("hk_save", "Zapisz powtórkę (klip z ostatnich sekund)"), ("hk_rec", "Start / stop nagrywania"), ("hk_shot", "Zrzut ekranu")):
             _, r = w.setting_row(k, title)
             w.button(r, cfg[key], lambda key=key: self._capture(key), "ghost", height=34, width=150).pack()
         w.label(k, "", "small", c.muted).pack(pady=(0, 6))
+
+        au = w.card(f)
+        au.pack(fill="x", pady=(14, 0))
+        w.label(au, "Automatyka i pewność zapisu", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 4))
+
+        def toggle(key, title, desc, default):
+            _, r = w.setting_row(au, title, desc)
+            sw = w.switch(r, "", lambda: (self._save_cfg(**{key: bool(sw.get())}), self._status_safe()))
+            sw.pack()
+            if s.get(key, default):
+                sw.select()
+        toggle("auto_game", "Włączaj powtórkę sama, gdy uruchomię grę", "Jak w Medalu: „Czekam na grę”, po starcie gry nagrywa, po jej zamknięciu przestaje.", False)
+        toggle("sound", "Dźwięk po zapisaniu klipu", "Krótki sygnał - masz pewność, że F9 zadziałało.", True)
+        toggle("overlay", "Komunikat na ekranie po zapisaniu", "Mała nakładka u góry ekranu (w prawdziwym pełnym ekranie gry Windows jej nie pokaże - wtedy działa sam dźwięk).", True)
+        w.label(au, "", "small", c.muted).pack(pady=(0, 6))
 
         q = w.card(f)
         q.pack(fill="x", pady=(14, 0))
@@ -455,7 +558,7 @@ class ClipsPage(Page):
     def _capture(self, which: str) -> None:
         top = ctk.CTkToplevel(self)
         top.title("Nowy skrót")
-        top.geometry("360x150")
+        w.place_over(top, self.winfo_toplevel(), 360, 150)
         top.transient(self.winfo_toplevel())
         w.label(top, "Naciśnij nowy skrót…", "heading", c.text, "bold").pack(pady=(26, 4))
         msg = w.label(top, "Esc - anuluj. Użyj F1-F12, litery lub cyfry (opcjonalnie z Ctrl / Shift / Alt).", "small", c.muted, wraplength=320)
@@ -476,9 +579,9 @@ class ClipsPage(Page):
                 msg.configure(text="Tego klawisza nie można użyć. Spróbuj F1-F12, literę lub cyfrę.", text_color=c.warning)
                 return
             text = cl.format_hotkey(mods, key)
-            other = "hk_rec" if which == "hk_save" else "hk_save"
-            if _cfg(self.app)[other].upper() == text.upper():
-                msg.configure(text="Ten skrót jest już użyty do drugiej akcji.", text_color=c.warning)
+            others = [k for k in ("hk_save", "hk_rec", "hk_shot") if k != which]
+            if any(_cfg(self.app)[k].upper() == text.upper() for k in others):
+                msg.configure(text="Ten skrót jest już użyty do innej akcji.", text_color=c.warning)
                 return
             self._save_cfg(**{which: text})
             top.destroy()
@@ -555,9 +658,16 @@ class ClipsPage(Page):
         def done(d):
             self.dur = d
             self.mark_a, self.mark_b = 0.0, d
+            self.timeline.set_strip(None)
             self.timeline.set(d, 0.0, d, 0.0)
             self._range()
             self._play(0.0)
+
+            def strip_done(p):
+                if p and self.cur == f:
+                    from PIL import Image
+                    self.timeline.set_strip(Image.open(p).convert("RGB"))
+            self.app.bg.run(lambda: cl.filmstrip(ff, f, d), strip_done, lambda e: None)
         self.app.bg.run(lambda: cl.probe_duration(ff, f), done)
 
     def _play(self, start: float) -> None:
@@ -659,7 +769,13 @@ class ClipsPage(Page):
         if not name:
             return
         try:
+            old = self.cur.name
             self.cur = cl.rename_clip(self.cur, name)
+            fav = _cfg(self.app)["fav"]
+            if old in fav:
+                fav.discard(old)
+                fav.add(self.cur.name)
+                self._save_cfg(fav=sorted(fav))
         except RuntimeError as e:
             self.app.toast.show(str(e), "warn")
             return
@@ -686,12 +802,15 @@ class ClipsPage(Page):
             pass
         for ch in self.lib.winfo_children():
             ch.destroy()
-        files = cl.list_clips()
+        fav = _cfg(self.app)["fav"]
+        files = sorted(cl.list_clips(), key=lambda p: (p.name not in fav, -p.stat().st_mtime))      # ulubione na górze
         head = ctk.CTkFrame(self.lib, fg_color="transparent")
         head.pack(fill="x", padx=22, pady=(16, 6))
         w.label(head, f"Twoje klipy ({len(files)}, {cl.disk_usage() / 1048576:.0f} MB)", "heading", c.text, "bold").pack(side="left")
         w.button(head, "Otwórz folder", lambda: (cl.clips_dir().mkdir(parents=True, exist_ok=True), w.open_path(cl.clips_dir())),
                  "ghost", height=32, width=130).pack(side="right")
+        w.button(head, "Zrzuty ekranu", lambda: (cl.screenshots_dir().mkdir(parents=True, exist_ok=True), w.open_path(cl.screenshots_dir())),
+                 "ghost", height=32, width=130).pack(side="right", padx=6)
         if not files:
             w.label(self.lib, "Brak klipów. Włącz powtórkę albo nagrywanie i użyj skrótu.", "small", c.muted).pack(fill="x", padx=22, pady=(0, 16))
             return
@@ -708,6 +827,7 @@ class ClipsPage(Page):
             sub.pack(fill="x")
             bt = ctk.CTkFrame(row, fg_color="transparent")
             bt.pack(side="right")
+            w.button(bt, "★" if f.name in fav else "☆", lambda f=f: self._toggle_fav(f), "ghost", height=32, width=40).pack(side="left", padx=(0, 6))
             w.button(bt, "Edytuj", lambda f=f: self._open(f), "primary", height=32, width=90).pack(side="left")
             w.button(bt, "Usuń", lambda f=f: self._delete(f), "ghost", height=32, width=70).pack(side="left", padx=(6, 0))
             if ff:
@@ -727,6 +847,12 @@ class ClipsPage(Page):
             except (tk.TclError, OSError):
                 pass
         self.app.bg.run(lambda: (cl.thumbnail(ff, f), cl.probe_duration(ff, f)), done)
+
+    def _toggle_fav(self, f: Path) -> None:
+        fav = _cfg(self.app)["fav"]
+        fav.symmetric_difference_update({f.name})
+        self._save_cfg(fav=sorted(fav))
+        self.refresh()
 
     def _delete(self, f: Path) -> None:
         if w.confirm(self, "Usunąć klip?", f.name, "Usuń", danger=True):

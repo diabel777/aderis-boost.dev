@@ -142,3 +142,30 @@ def test_edit_export_variants(home):
     assert cl.has_audio(ff, vol)
     fr = cl.save_frame(ff, src, 2.0, home / "f.png")
     assert fr.stat().st_size > 500
+
+
+def test_game_tag_and_screenshot_and_keep(home):
+    cl.current_game = "Roblox"
+    try:
+        assert "Roblox - Klip " in cl.new_clip_path().name
+    finally:
+        cl.current_game = ""
+    for i, n in enumerate(("a", "b", "c")):
+        f = cl.clips_dir() / f"{n}.mp4"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"x" * 600_000)
+        os.utime(f, (100 + i, 100 + i))
+    cl.prune(0.0005, keep={"a.mp4"})
+    names = {p.name for p in cl.list_clips()}
+    assert "a.mp4" in names                       # ulubiony przetrwał
+
+
+@needs_ff
+def test_filmstrip(home):
+    ff = Path(FF)
+    src = home / "s.mp4"
+    subprocess.run([FF, "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=320x180:d=6:r=30", "-pix_fmt", "yuv420p", str(src)], check=True)
+    p = cl.filmstrip(ff, src, 6.0, n=8, height=40)
+    from PIL import Image
+    im = Image.open(p)
+    assert im.height == 40 and im.width >= 8 * 60

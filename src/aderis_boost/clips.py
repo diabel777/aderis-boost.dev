@@ -386,9 +386,46 @@ def list_clips() -> list[Path]:
                   key=lambda p: p.stat().st_mtime, reverse=True)
 
 
+current_game = ""                 # nazwa wykrytej gry - trafia do nazwy klipu (jak „tag gry” w Medalu)
+
+
+def _safe(name: str) -> str:
+    return re.sub(r'[\\/:*?"<>|]', "", name).strip()[:40]
+
+
 def new_clip_path(prefix: str = "Klip") -> Path:
     clips_dir().mkdir(parents=True, exist_ok=True)
-    return clips_dir() / f"{prefix} {time.strftime('%Y-%m-%d %H-%M-%S')}.mp4"
+    game = _safe(current_game)
+    return clips_dir() / f"{game + ' - ' if game else ''}{prefix} {time.strftime('%Y-%m-%d %H-%M-%S')}.mp4"
+
+
+def screenshots_dir() -> Path:
+    return clips_dir() / "Zrzuty ekranu"
+
+
+def screenshot(ffmpeg: Path, input_args: Optional[list] = None) -> Path:
+    """Zrzut całego ekranu (albo wybranego monitora) do PNG - tym samym mechanizmem co nagrywanie."""
+    screenshots_dir().mkdir(parents=True, exist_ok=True)
+    game = _safe(current_game)
+    out = screenshots_dir() / f"{game + ' - ' if game else ''}Zrzut {time.strftime('%Y-%m-%d %H-%M-%S')}.png"
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"] + (input_args if input_args is not None else capture_input(1, "desktop", False)) + ["-frames:v", "1", out]
+    r = _run(cmd, 30)
+    if r.returncode != 0 or not out.exists():
+        raise RuntimeError("Nie udało się zrobić zrzutu: " + (r.stderr or "")[-200:])
+    return out
+
+
+def filmstrip(ffmpeg: Path, f: Path, duration: float, n: int = 16, height: int = 48) -> Optional[Path]:
+    """Pasek miniatur całego klipu (jak oś czasu w edytorach) - jeden obrazek JPEG."""
+    if duration <= 0:
+        return None
+    thumbs_dir().mkdir(parents=True, exist_ok=True)
+    out = thumbs_dir() / (f.stem + ".strip.jpg")
+    if out.exists() and out.stat().st_mtime >= f.stat().st_mtime:
+        return out
+    vf = f"fps={n / duration:.5f},scale=-2:{height},tile={n}x1"
+    r = _run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", f, "-vf", vf, "-frames:v", "1", "-q:v", "5", out], 120)
+    return out if r.returncode == 0 and out.exists() else None
 
 
 def delete_clip(f: Path) -> None:
@@ -414,14 +451,15 @@ def rename_clip(f: Path, new_name: str) -> Path:
     return dest
 
 
-def prune(max_gb: float) -> list[str]:
+def prune(max_gb: float, keep: Optional[set] = None) -> list[str]:
     """Usuwa najstarsze klipy, gdy biblioteka przekracza limit. 0 = bez limitu. Zwraca nazwy usuniętych."""
     removed: list[str] = []
     if not max_gb:
         return removed
     limit = int(max_gb * 2 ** 30)
-    files = sorted(list_clips(), key=lambda p: p.stat().st_mtime)        # od najstarszych
-    total = sum(p.stat().st_size for p in files)
+    keep = keep or set()                                                  # ulubione nigdy nie są usuwane
+    files = sorted((p for p in list_clips() if p.name not in keep), key=lambda p: p.stat().st_mtime)
+    total = sum(p.stat().st_size for p in list_clips())
     while files and total > limit and len(files) > 1:
         f = files.pop(0)
         total -= f.stat().st_size

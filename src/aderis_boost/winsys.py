@@ -36,12 +36,13 @@ def is_admin() -> bool:
         return False
 
 
-def relaunch_as_admin() -> bool:
+def relaunch_as_admin(extra: Optional[list] = None) -> bool:
     """Uruchamia aplikację ponownie z UAC. Zwraca True, jeśli użytkownik zatwierdził."""
     if not IS_WINDOWS:
         return False
     exe = sys.executable
-    params = "--elevated" if getattr(sys, "frozen", False) else f'"{os.path.abspath(sys.argv[0])}" --elevated'
+    tail = " ".join(f'"{a}"' if " " in a else a for a in (extra or []))
+    params = ("--elevated " + tail).strip() if getattr(sys, "frozen", False) else f'"{os.path.abspath(sys.argv[0])}" --elevated {tail}'.strip()
     rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, None, 1)
     return rc > 32
 

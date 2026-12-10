@@ -5,8 +5,8 @@ import tkinter as tk
 
 import customtkinter as ctk
 
-from ... import benchmark as bm
-from .. import theme, widgets as w
+from ... import benchmark as bm, benchreport as br
+from .. import charts, theme, widgets as w
 from ..app import Page
 from ..theme import c
 
@@ -67,13 +67,32 @@ class BenchmarkPage(Page):
         row.pack(fill="x", padx=22, pady=(12, 16))
         self.btn = w.button(row, "Uruchom benchmark", self.start, "primary", height=44, width=230)
         self.btn.pack(side="left")
-        self.copy_btn = w.button(row, "Kopiuj wynik", self.copy, "ghost", height=44, width=150)
-        self.copy_btn.pack(side="left", padx=10)
-        self.state = w.label(row, "", "body", c.muted)
-        self.state.pack(side="left", padx=10)
+        self.copy_btn = w.button(row, "Kopiuj", self.copy, "ghost", height=44, width=90)
+        self.copy_btn.pack(side="left", padx=(10, 0))
+        w.button(row, "Zapisz raport (PNG)", self.save_png, "ghost", height=44, width=180).pack(side="left", padx=(8, 0))
+        w.button(row, "Zapisz dane (CSV)", self.save_csv, "ghost", height=44, width=170).pack(side="left", padx=(8, 0))
+        self.state = w.label(top, "", "body", c.muted)
+        self.state.pack(fill="x", padx=22, pady=(0, 4))
         self.bar = w.progress(top)
         self.bar.set(0)
         self.bar.pack(fill="x", padx=22, pady=(0, 16))
+
+        live = w.card(self.body)
+        live.pack(fill="x", pady=(14, 0))
+        w.label(live, "Tak to jest mierzone - na żywo", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(16, 0))
+        w.label(live, "Każdy wykres to prawdziwe pomiary w trakcie testu (próbka co ułamek sekundy). Bez udawania i bez zawyżania: dysk jest testowany "
+                "z pominięciem pamięci podręcznej systemu, a karta graficzna - realnym kodowaniem wideo.", "small", c.muted, wraplength=720).pack(fill="x", padx=22)
+        grid = ctk.CTkFrame(live, fg_color="transparent")
+        grid.pack(fill="x", padx=14, pady=(8, 14))
+        self.sparks = {}
+        specs = (("cpu1", "Procesor - 1 wątek", "MB/s", "#5AA9FF"), ("cpuN", "Procesor - wszystkie wątki", "MB/s", "#5AA9FF"),
+                 ("ram", "RAM - kopiowanie", "GB/s", "#6DBB2B"), ("write", "Dysk - zapis", "MB/s", "#FFB020"),
+                 ("read", "Dysk - odczyt", "MB/s", "#FFB020"), ("iops", "Dysk - losowy odczyt 4K", "IOPS", "#FFB020"))
+        for i, (key, name, unit, col) in enumerate(specs):
+            grid.grid_columnconfigure(i % 3, weight=1, uniform="sp")
+            sp = charts.Spark(grid, name, unit, col)
+            sp.grid(row=i // 3, column=i % 3, sticky="ew", padx=6, pady=4)
+            self.sparks[key] = sp
 
         self.tiles = ctk.CTkFrame(self.body, fg_color="transparent")
         self.tiles.pack(fill="x", pady=(14, 0))
@@ -99,6 +118,14 @@ class BenchmarkPage(Page):
         self.ram_note.pack(fill="x", padx=22, pady=(0, 4))
         self.sticks = RamSticks(self.ramcard)
         self.sticks.pack(fill="x", padx=22, pady=(0, 14))
+        self.charts = w.card(self.body)
+        self.charts.pack(fill="x", pady=(14, 0))
+        w.label(self.charts, "Wyniki na wykresie", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(16, 4))
+        self.bars = charts.BarChart(self.charts)
+        self.bars.pack(fill="x", padx=22)
+        w.label(self.charts, "Historia wyniku łącznego", "body", c.muted, "bold").pack(fill="x", padx=22, pady=(10, 0))
+        self.line = charts.LineChart(self.charts)
+        self.line.pack(fill="x", padx=22, pady=(0, 14))
         self.total = w.card(self.body)
         self.total.pack(fill="x", pady=(14, 0))
         self.total_lbl = w.label(self.total, "Wynik łączny: —", "heading", c.text, "bold")
@@ -116,12 +143,19 @@ class BenchmarkPage(Page):
         self._running = True
         self.btn.configure(state="disabled", text="Trwa test…")
         self.bar.set(0.02)
+        for sp in self.sparks.values():
+            sp.reset()
+
+        def emit(stage: str, v: float) -> None:
+            sp = self.sparks.get(stage)
+            if sp is not None:
+                self.app.bg.call(sp.push, v)
 
         def prog(msg: str, frac: float) -> None:
             self.app.bg.call(lambda: (self.state.configure(text=msg), self.bar.set(frac)))
 
         def work():
-            return bm.run_all(prog, paths_dir())
+            return bm.run_all(prog, paths_dir(), emit)
 
         def paths_dir():
             from ... import paths
@@ -132,6 +166,9 @@ class BenchmarkPage(Page):
             self.btn.configure(state="normal", text="Uruchom benchmark")
             hist = bm.load_history()
             prev = hist[-1] if hist else None
+            for k, sp in self.sparks.items():
+                sp.active = False
+                sp.redraw()
             bm.save_result(res)
             self._show(res, prev)
             self._render_hist()
@@ -186,7 +223,11 @@ class BenchmarkPage(Page):
         gd = r["info"].get("gpu_detail")
         name = (gd or {}).get("name") or ", ".join(r["info"].get("gpus") or []) or "brak danych"
         extra = f"\n{gd.get('vram_gb') or '?'} GB • {gd.get('core_mhz') or '?'} MHz • {gd.get('temp') or '?'}°C" if gd else ""
-        if g.get("fps"):
+        if g.get("skipped") == "no_hw_encoder":
+            t["gpu"][0].configure(text="—")
+            t["gpu"][1].configure(text=f"{name}{extra}\nBrak sprzętowego kodera wideo - nie da się tego uczciwie zmierzyć.")
+            self.gpu_btn.pack_forget()
+        elif g.get("fps"):
             t["gpu"][0].configure(text=f"{g['score']:.0f}")
             cpu_fps = f" (procesor: {g['cpu_fps']:.0f})" if g.get("cpu_fps") else ""
             t["gpu"][1].configure(text=f"{rt('gpu', g['score'])}\n{name}\nkodowanie 1080p: {g['fps']:.0f} kl./s{cpu_fps}{extra}{delta('gpu')}")
@@ -196,6 +237,17 @@ class BenchmarkPage(Page):
             t["gpu"][1].configure(text=f"{name}{extra}\nTest karty wymaga modułu wideo (jednorazowo ok. 150 MB).")
             self.gpu_btn.pack(fill="x", padx=16, pady=(0, 12))
         self.sticks.show(r.get("ram_modules") or [], self._ram_used())
+        rows = [("Procesor", r["cpu"]["score"], "#5AA9FF", rt("cpu", r["cpu"]["score"])), ("RAM", r["ram"]["score"], "#6DBB2B", rt("ram", r["ram"]["score"])),
+                ("Dysk", d.get("score", 0), "#FFB020", rt("disk", d.get("score", 0))), ("Karta graficzna", g.get("score", 0), "#BE78FF", rt("gpu", g.get("score", 0)) or "nie testowano")]
+        self.bars.set(rows)
+        hist = [h for h in bm.load_history() if h.get("method") == r.get("method")]
+        if not hist or hist[-1].get("when") != r.get("when"):
+            hist = hist + [r]
+        self.line.set([(h.get("when", "")[5:10], h.get("total", 0)) for h in hist[-12:]])
+        for k, sp in self.sparks.items():
+            vals = (r.get("samples") or {}).get(k)
+            if vals:
+                sp.set(vals)
         mods = r.get("ram_modules") or []
         slow = [m for m in mods if m.get("now") and m.get("rated") and m["now"] + 50 < m["rated"]]
         self.ram_note.configure(text=(f"Uwaga: pamięć pracuje wolniej ({slow[0]['now']} MT/s) niż deklaruje ({slow[0]['rated']} MT/s). "
@@ -221,6 +273,36 @@ class BenchmarkPage(Page):
             w.label(row, f"CPU {r['cpu']['score']:.0f}   RAM {r['ram']['score']:.0f}   Dysk {r['disk'].get('score', 0):.0f}" + (f"   GPU {r['gpu']['score']:.0f}" if r.get('gpu', {}).get('score') else ''), "small", c.text).pack(side="left", padx=10)
             w.label(row, f"{r['total']} pkt", "body", c.accent, "bold").pack(side="right")
         w.label(self.hist, "", "small", c.muted).pack(pady=(0, 8))
+
+    def _need_result(self) -> bool:
+        if self.last:
+            return True
+        self.app.toast.show("Najpierw uruchom benchmark.", "warn")
+        return False
+
+    def save_png(self) -> None:
+        if not self._need_result():
+            return
+        from tkinter import filedialog
+        f = filedialog.asksaveasfilename(title="Zapisz raport", defaultextension=".png", initialfile="Aderis-benchmark.png", filetypes=[("Obraz PNG", "*.png")])
+        if f:
+            try:
+                br.save_png(self.last, bm.load_history(), __import__("pathlib").Path(f))
+                self.app.toast.show("Zapisano raport: " + f, "ok", 5000)
+            except OSError as e:
+                self.app.toast.show(f"Nie udało się zapisać: {e}", "err")
+
+    def save_csv(self) -> None:
+        if not self._need_result():
+            return
+        from tkinter import filedialog
+        f = filedialog.asksaveasfilename(title="Zapisz dane", defaultextension=".csv", initialfile="Aderis-benchmark.csv", filetypes=[("Plik CSV", "*.csv")])
+        if f:
+            try:
+                open(f, "w", encoding="utf-8-sig", newline="").write(br.to_csv(self.last))
+                self.app.toast.show("Zapisano dane: " + f, "ok", 5000)
+            except OSError as e:
+                self.app.toast.show(f"Nie udało się zapisać: {e}", "err")
 
     def copy(self) -> None:
         if not self.last:

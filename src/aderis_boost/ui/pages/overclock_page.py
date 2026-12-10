@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes  # noqa: F401
 import logging
+import tkinter as tk
 
 import customtkinter as ctk
 
@@ -43,6 +44,24 @@ class OverclockPage(Page):
         self.admin_lbl = w.label(self.admin_row, "Do zmian na karcie potrzebne są uprawnienia administratora.", "small", c.warning)
         self.admin_lbl.pack(side="left")
         w.button(self.admin_row, "Uruchom jako administrator", self._elevate, "primary", height=30, width=210).pack(side="left", padx=10)
+
+        # --- AUTO
+        auto = w.card(b)
+        auto.pack(fill="x", pady=(14, 0))
+        w.label(auto, "Podkręć automatycznie", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(16, 0))
+        w.label(auto, "Jedno kliknięcie. Aderis sam ustawia procesor na pełną wydajność i delikatnie podkręca kartę NVIDIA (jeśli ją masz), "
+                "pilnuje temperatury i w razie problemu sam cofa zmiany. Prawdziwe podkręcanie procesora i RAM wymaga BIOS-u - "
+                "tego świadomie nie robimy w aplikacji, bo grozi zawieszeniem komputera.", "small", c.muted, wraplength=740).pack(fill="x", padx=22, pady=(0, 8))
+        arow = ctk.CTkFrame(auto, fg_color="transparent")
+        arow.pack(fill="x", padx=22, pady=(0, 6))
+        self.auto_btn = w.button(arow, "Podkręć automatycznie", self._auto, "primary", height=44, width=240)
+        self.auto_btn.pack(side="left")
+        w.button(arow, "Cofnij wszystko", self._auto_undo, "ghost", height=44, width=160).pack(side="left", padx=8)
+        self.auto_msg = w.label(auto, "", "small", c.muted, wraplength=740)
+        self.auto_msg.pack(fill="x", padx=22, pady=(0, 6))
+        self.auto_var = tk.BooleanVar(value=bool(self.app.settings.get("oc_auto_on_start", False)))
+        w.switch(auto, "Ustawiaj to samo przy każdym starcie aplikacji (karta po restarcie wraca do domyślnych)",
+                 self._auto_start_toggle, variable=self.auto_var).pack(fill="x", padx=22, pady=(0, 16))
 
         # --- GPU
         self.gpu = w.card(b)
@@ -203,6 +222,37 @@ class OverclockPage(Page):
             self._msg(self.cpu_msg, res[1], res[0])
             self.on_show()
         self.app.bg.run(lambda: oc.cpu_revert(self.cpu_backup), done)
+
+    def _auto(self) -> None:
+        self.auto_btn.configure(state="disabled", text="Pracuję…")
+        self._msg(self.auto_msg, "Chwileczkę…", True)
+
+        def work():
+            return oc.auto_apply(self.cpu_backup, lambda m: self.app.bg.call(self._msg, self.auto_msg, m, True))
+
+        def done(res):
+            self.auto_btn.configure(state="normal", text="Podkręć automatycznie")
+            self.app.settings.set("oc_cpu_backup", self.cpu_backup)
+            self.app.settings.save()
+            self._msg(self.auto_msg, res[1] + ("  Teraz zrób Benchmark, żeby zobaczyć efekt." if res[0] else ""), res[0])
+            self.on_show()
+
+        def fail(e):
+            self.auto_btn.configure(state="normal", text="Podkręć automatycznie")
+            self._msg(self.auto_msg, str(e), False)
+        self.app.bg.run(work, done, fail)
+
+    def _auto_undo(self) -> None:
+        def done(res):
+            self.app.settings.set("oc_cpu_backup", self.cpu_backup)
+            self.app.settings.save()
+            self._msg(self.auto_msg, res[1], res[0])
+            self.on_show()
+        self.app.bg.run(lambda: oc.auto_undo(self.cpu_backup), done)
+
+    def _auto_start_toggle(self) -> None:
+        self.app.settings.set("oc_auto_on_start", bool(self.auto_var.get()))
+        self.app.settings.save()
 
     def _elevate(self) -> None:
         import sys

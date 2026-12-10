@@ -1,10 +1,10 @@
-"""Animowane okno zadania (zwalnianie RAM, czyszczenie dysku): kości pamięci albo pierścień dysku, licznik zwolnionego miejsca,
-pasek postępu i na żywo to, co aplikacja akurat robi. Okno nie blokuje aplikacji."""
+"""JEDNO okno na całą akcję: pytanie (opcjonalnie) → postęp z animacją → wynik i przycisk „Gotowe”. Dzięki temu nic nie wyskakuje
+w kilku miejscach (także na drugim monitorze). Zwalnianie RAM pokazuje kości pamięci, czyszczenie - pierścień dysku."""
 from __future__ import annotations
 
 import math
 import tkinter as tk
-from typing import Optional
+from typing import Callable, Optional
 
 import customtkinter as ctk
 
@@ -17,44 +17,45 @@ def _ease(cur: float, target: float, k: float = 0.14) -> float:
 
 
 class TaskDialog(ctk.CTkToplevel):
-    def __init__(self, app, title: str, kind: str = "ram", subtitle: str = ""):
+    def __init__(self, app, title: str, kind: str = "ram", subtitle: str = "", ask: str = "", ok: str = "Start",
+                 on_start: Optional[Callable[[], None]] = None, danger: bool = False):
         super().__init__(app)
-        self.app, self.kind = app, kind
+        self.app, self.kind, self.on_start = app, kind, on_start
         self.title(title)
         self.configure(fg_color=c.bg)
         self.resizable(False, False)
         self.transient(app)
-        W, H = 520, (440 if kind == 'ram' else 560)
-        app.update_idletasks()
-        x = app.winfo_rootx() + (app.winfo_width() - W) // 2
-        y = app.winfo_rooty() + max(20, (app.winfo_height() - H) // 3)
-        self.geometry(f"{W}x{H}+{max(0, x)}+{max(0, y)}")
-        box = w.card(self)
-        box.pack(fill="both", expand=True, padx=12, pady=12)
-        head = ctk.CTkFrame(box, fg_color="transparent")
+        self._base_title = title
+        self.box = w.card(self)
+        self.box.pack(fill="both", expand=True, padx=12, pady=12)
+        head = ctk.CTkFrame(self.box, fg_color="transparent")
         head.pack(fill="x", padx=22, pady=(18, 0))
         self.h_title = w.label(head, title, "heading", c.text, "bold")
         self.h_title.pack(side="left")
-        self.h_pct = w.label(head, "0%", "heading", c.text, "bold")
+        self.h_pct = w.label(head, "", "heading", c.text, "bold")
         self.h_pct.pack(side="right")
-        self.h_sub = w.label(box, subtitle, "small", c.muted)
+        self.h_sub = w.label(self.box, subtitle, "small", c.muted)
         self.h_sub.pack(fill="x", padx=22)
-        self.h_delta = w.label(box, "", "heading", c.accent, "bold", anchor="e")
+        # --- faza pytania
+        self.ask_frame = ctk.CTkFrame(self.box, fg_color="transparent")
+        # --- faza postępu
+        self.run_frame = ctk.CTkFrame(self.box, fg_color="transparent")
+        self.h_delta = w.label(self.run_frame, "", "heading", c.accent, "bold", anchor="e")
         self.h_delta.pack(fill="x", padx=22)
-        self.cv = tk.Canvas(box, width=300, height=230, bg=c.card, highlightthickness=0)
+        self.cv = tk.Canvas(self.run_frame, width=300, height=230, bg=c.card, highlightthickness=0)
         self.cv.pack(pady=(4, 0))
-        self.bar = w.progress(box)
+        self.bar = w.progress(self.run_frame)
         self.bar.set(0)
         self.bar.pack(fill="x", padx=22, pady=(8, 6))
-        self.status = w.label(box, "Start…", "small", c.muted)
+        self.status = w.label(self.run_frame, "Start…", "small", c.muted)
         self.status.pack(fill="x", padx=22)
         self.log_box = None
         if kind == "disk":
-            self.log_box = ctk.CTkTextbox(box, height=120, fg_color=theme.blend(c.card, "#000000", 0.35), text_color=c.muted,
+            self.log_box = ctk.CTkTextbox(self.run_frame, height=120, fg_color=theme.blend(c.card, "#000000", 0.35), text_color=c.muted,
                                           font=("Consolas", 11), wrap="word")
             self.log_box.pack(fill="x", padx=22, pady=(8, 0))
             self.log_box.configure(state="disabled")
-        self.btn = w.button(box, "Zamknij", self.destroy, "primary", height=40, width=200)
+        self.btn = w.button(self.run_frame, "Gotowe", self.destroy, "primary", height=42, width=220)
         self.btn.pack(pady=(14, 18))
         self.btn.configure(state="disabled")
         # stan animacji
@@ -67,8 +68,35 @@ class TaskDialog(ctk.CTkToplevel):
         self.done = False
         self._phase = 0.0
         self._alive = True
+        self._running = False
         self.bind("<Destroy>", lambda e: setattr(self, "_alive", False) if e.widget is self else None)
+        if ask:
+            w.label(self.ask_frame, ask, "body", c.muted, wraplength=420, justify="left").pack(fill="x", padx=22, pady=(10, 16))
+            row = ctk.CTkFrame(self.ask_frame, fg_color="transparent")
+            row.pack(fill="x", padx=22, pady=(0, 18))
+            w.button(row, ok, self.begin, "danger" if danger else "primary", height=40, width=150).pack(side="right")
+            w.button(row, "Anuluj", self.destroy, "ghost", height=40, width=120).pack(side="right", padx=(0, 10))
+            self.ask_frame.pack(fill="x")
+            self._size(470, 230)
+        else:
+            self._show_run()
+        self.after(150, lambda: (self.lift(), self.focus_force()))
+
+    def _size(self, wd: int, ht: int) -> None:
+        w.place_over(self, self.app, wd, ht)
+
+    def _show_run(self) -> None:
+        self.ask_frame.pack_forget()
+        self.run_frame.pack(fill="both", expand=True)
+        self._size(520, 470 if self.kind == "ram" else 640)
+        self._running = True
         self.after(30, self._frame)
+
+    def begin(self) -> None:
+        """Przejście z pytania do postępu - w TYM SAMYM oknie."""
+        self._show_run()
+        if self.on_start:
+            self.on_start()
 
     # ------------------------------------------------------------------ API (wywoływać z wątku UI)
     def progress(self, frac: float, text: str = "") -> None:
@@ -106,8 +134,14 @@ class TaskDialog(ctk.CTkToplevel):
         self.done = True
         self.t_frac = 1.0
         self.status.configure(text=text)
-        self.h_title.configure(text=self.h_title.cget("text").replace("Zwolnij", "Zwolniono").replace("Czyszczenie", "Czyszczenie zakończone"))
+        t = self.h_title.cget("text")
+        self.h_title.configure(text=t.replace("Zwolnij", "Zwolniono").replace("Czyszczenie", "Czyszczenie zakończone"))
         self.btn.configure(state="normal")
+        try:
+            self.btn.focus_set()
+            self.bind("<Return>", lambda _e: self.destroy())
+        except tk.TclError:
+            pass
 
     # ------------------------------------------------------------------ animacja
     def _frame(self) -> None:
@@ -139,7 +173,7 @@ class TaskDialog(ctk.CTkToplevel):
                 h = int(146 * self.used)
                 top = 166 - h
                 cv.create_rectangle(x + 2, top, x + 60, 166, outline="", fill="#6dbb2b")
-                if not self.done and self.frac < 1:                         # falująca „powierzchnia” podczas pracy
+                if not self.done and self.frac < 1:
                     for k in range(6):
                         yy = top + math.sin(self._phase + k + i) * 2
                         cv.create_line(x + 2 + k * 10, yy, x + 12 + k * 10, yy, fill="#9be35a", width=2)
@@ -152,8 +186,8 @@ class TaskDialog(ctk.CTkToplevel):
             col = "#ff5a52" if self.ring > 0.85 else ("#ffb020" if self.ring > 0.6 else "#34d17a")
             cv.create_oval(cx - r, cy - r, cx + r, cy + r, outline=theme.blend(c.card, "#FFFFFF", 0.12), width=18)
             cv.create_arc(cx - r, cy - r, cx + r, cy + r, start=90, extent=-359.9 * self.ring, style="arc", outline=col, width=18)
-            for k in range(2):                                              # wirujący znacznik pracy
-                if not self.done:
+            if not self.done:
+                for k in range(2):
                     a = self._phase * 40 + k * 180
                     ex, ey = cx + (r - 38) * math.cos(math.radians(a)), cy - (r - 38) * math.sin(math.radians(a))
                     cv.create_oval(ex - 4, ey - 4, ex + 4, ey + 4, fill=col, outline="")
