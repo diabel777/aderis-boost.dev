@@ -130,7 +130,16 @@ class OverclockPage(Page):
         name = getattr(self, "cpu_name", "")
         txt = ""
         if cur and any(v is not None for v in cur.values()):
-            txt = f"Teraz: minimum {cur.get('min')}%, maksimum {cur.get('max')}%, boost {cur.get('boost')}, rdzenie aktywne min. {cur.get('park')}%."
+            bits = []
+            if cur.get("min") is not None:
+                bits.append(f"minimum {cur['min']}%")
+            if cur.get("max") is not None:
+                bits.append(f"maksimum {cur['max']}%")
+            if cur.get("boost") is not None:
+                bits.append(f"boost: {oc.BOOST_NAMES.get(cur['boost'], cur['boost'])}")
+            if cur.get("park") is not None:
+                bits.append(f"min. aktywnych rdzeni {cur['park']}%")
+            txt = ("Teraz ustawione: " + ", ".join(bits) + ".") if bits else ""
         if "X3D" in name.upper():
             txt += "\nProcesory X3D mają zablokowany mnożnik - dodatkowy zysk dają tu głównie ustawienia zasilania, a w BIOS-ie Curve Optimizer."
         self.cpu_note.configure(text=txt.strip())

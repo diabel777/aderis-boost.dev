@@ -71,3 +71,11 @@ def test_auto_plan_and_no_gpu():
     st = {"can_power": True, "can_offset": True, "min_w": 100, "max_w": 200, "default_w": 150, "limit_w": 150}
     g = oc.auto_plan(st)["gpu"]
     assert 150 <= g["power"] <= 200 and 0 < g["core"] <= 100
+
+
+def test_ram_slot_names_unique(monkeypatch):
+    from aderis_boost import benchmark as bm, ps
+    rows = [{"DeviceLocator": "DIMM 1", "Capacity": 16 * 2**30, "Speed": 6000, "ConfiguredClockSpeed": 6000}] * 2
+    monkeypatch.setattr(ps, "run_json", lambda *a, **k: (True, rows))
+    monkeypatch.setattr(bm.os, "name", "nt")
+    assert [m["slot"] for m in bm.ram_modules()] == ["Slot 1", "Slot 2"]

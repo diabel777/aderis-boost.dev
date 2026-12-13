@@ -114,6 +114,8 @@ def reset_gpu(idx: int = 0) -> tuple[bool, str]:
 # --------------------------------------------------------------------------- procesor (plan zasilania)
 SUB = "SUB_PROCESSOR"
 CPU_KEYS = {"min": "PROCTHROTTLEMIN", "max": "PROCTHROTTLEMAX", "boost": "PERFBOOSTMODE", "park": "CPMINCORES"}
+CPU_GUIDS = {"boost": "be337238-0d82-4146-a960-4f3749d470c7", "park": "0cc5b647-c1df-4637-891a-dec35c318583"}
+BOOST_NAMES = {0: "wyłączony", 1: "włączony", 2: "agresywny", 3: "wydajny włączony", 4: "wydajny agresywny", 5: "aggressive at guaranteed", 6: "efficient aggressive at guaranteed"}
 BOOST_MODES = {"Wyłączony": 0, "Włączony": 1, "Agresywny": 2, "Wydajny agresywny": 4}
 
 
@@ -126,8 +128,16 @@ def parse_power_index(text: str) -> Optional[int]:
 def cpu_read() -> dict:
     out = {}
     for k, alias in CPU_KEYS.items():
-        rc, txt = winsys._run(["powercfg", "/query", "SCHEME_CURRENT", SUB, alias])
-        out[k] = parse_power_index(txt) if rc == 0 else None
+        val = None
+        for name in (alias, CPU_GUIDS.get(k)):
+            if not name:
+                continue
+            rc, txt = winsys._run(["powercfg", "/query", "SCHEME_CURRENT", SUB if name == alias else "54533251-82be-4824-96c1-47b60b740d00", name])
+            if rc == 0:
+                val = parse_power_index(txt)
+                if val is not None:
+                    break
+        out[k] = val
     return out
 
 
@@ -209,6 +219,8 @@ def auto_apply(backup: dict, log=None, max_temp: float = 82.0) -> tuple[bool, st
         ok, msg = set_power_limit(g["power"])
         ok_all &= ok
         parts.append(msg)
+        if g["core"] is None:
+            parts.append("Twój sterownik nie pozwala zmieniać taktowania karty - zwiększyłem tylko limit mocy.")
         if g["core"] is not None:
             say("Ustawiam delikatne podkręcenie karty…")
             ok, msg = set_offsets(g["core"], g["mem"])

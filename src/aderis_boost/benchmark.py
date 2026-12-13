@@ -305,6 +305,9 @@ def ram_modules() -> list[dict]:
                         "maker": str(r.get("Manufacturer") or "").strip(), "part": str(r.get("PartNumber") or "").strip()})
         except (TypeError, ValueError):
             continue
+    if len({m["slot"] for m in out}) < len(out):          # np. dwa razy "DIMM 1" (kanał A i B) - numerujemy po kolei
+        for n, m in enumerate(out, 1):
+            m["slot"] = f"Slot {n}"
     return out
 
 
