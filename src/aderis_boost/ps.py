@@ -22,6 +22,8 @@ def system_exe(name: str) -> str:
         return name
     root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
     base = name if name.lower().endswith(".exe") else name + ".exe"
+    if base.lower() == "explorer.exe":                      # explorer leży w C:\\Windows, nie w System32
+        return os.path.join(root, base)
     if base.lower() == "powershell.exe":
         return os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
     return os.path.join(root, "System32", base)

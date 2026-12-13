@@ -871,10 +871,11 @@ class App(ctk.CTk):
             from ..version import APP_EXE
             target = vers[-1][1] / APP_EXE
         flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0   # DETACHED_PROCESS | NEW_PROCESS_GROUP
-        if os.name == "nt" and winsys.is_admin():
+        if os.name == "nt" and winsys.is_admin() and not bool(self.settings.get("always_admin", True)):
             # nowa wersja ma wstać jako ZWYKŁY użytkownik, a nie odziedziczyć admina: start przez Eksploratora
             subprocess.Popen([system_exe("explorer"), str(target)], close_fds=True)
         else:
-            subprocess.Popen([str(target)] + (["--background"] if background else []), close_fds=True, creationflags=flags)
+            extra = ["--elevated"] if (os.name == "nt" and winsys.is_admin()) else []   # już jesteśmy adminem - bez ponownego pytania UAC
+            subprocess.Popen([str(target)] + extra + (["--background"] if background else []), close_fds=True, creationflags=flags)
         self.quit_app()
         sys.exit(0)

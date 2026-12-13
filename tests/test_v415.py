@@ -79,3 +79,11 @@ def test_ram_slot_names_unique(monkeypatch):
     monkeypatch.setattr(ps, "run_json", lambda *a, **k: (True, rows))
     monkeypatch.setattr(bm.os, "name", "nt")
     assert [m["slot"] for m in bm.ram_modules()] == ["Slot 1", "Slot 2"]
+
+
+def test_explorer_path_not_system32(monkeypatch):
+    from aderis_boost import ps
+    monkeypatch.setattr(ps, "IS_WINDOWS", True)
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    p = ps.system_exe("explorer").replace("\\", "/").lower()
+    assert p.endswith("windows/explorer.exe") and "system32" not in p
