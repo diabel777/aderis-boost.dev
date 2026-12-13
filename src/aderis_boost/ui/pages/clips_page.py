@@ -594,22 +594,32 @@ class ClipsPage(Page):
             self._save_cfg(app_audio=cur)
 
         def row(exe: str, spec: dict) -> None:
-            fr = ctk.CTkFrame(card, fg_color="transparent")
+            fr = ctk.CTkFrame(card, fg_color=theme.blend(c.card, "#FFFFFF", 0.05), corner_radius=14)
             fr.pack(fill="x", padx=22, pady=3)
-            name = appaudio.friendly(exe) + ("  ●" if exe in live else "")
-            w.label(fr, name, "body", c.success if exe in live else c.text, "bold", width=170).pack(side="left")
+            fr.grid_columnconfigure(2, weight=1)
+            running = exe in live
+            dot = ctk.CTkLabel(fr, text="●", width=18, font=theme.font("small"), text_color=c.success if running else theme.blend(c.card, "#FFFFFF", 0.25))
+            dot.grid(row=0, column=0, padx=(14, 4), pady=10)
+            w.label(fr, appaudio.friendly(exe), "body", c.text if running else c.muted, "bold", width=150).grid(row=0, column=1, sticky="w")
             on = tk.BooleanVar(value=bool(spec["on"]))
             vol = tk.IntVar(value=int(spec["vol"]))
             self._aa_vars[exe] = {"on": on, "vol": vol}
-            val = w.label(fr, f"{vol.get()}%", "small", c.muted, width=48)
-            sl = ctk.CTkSlider(fr, from_=0, to=200, number_of_steps=40, variable=vol, width=300, progress_color=c.accent,
-                               command=lambda v, val=val: val.configure(text=f"{int(float(v))}%"))
+            val = w.label(fr, f"{vol.get()}%", "body", c.accent2, "bold", width=54)
+            sl = ctk.CTkSlider(fr, from_=0, to=200, number_of_steps=40, variable=vol, progress_color=c.accent, button_color="#FFFFFF",
+                               button_hover_color="#F2F2F7", fg_color=theme.blend(c.card, "#FFFFFF", 0.18))
             sl.configure(command=lambda v, val=val, exe=exe: (val.configure(text=f"{int(float(v))}%"), save_app(exe)))
-            w.switch(fr, "", lambda exe=exe: save_app(exe), variable=on).pack(side="left", padx=(0, 10))
-            sl.pack(side="left")
-            val.pack(side="left", padx=8)
+            sl.grid(row=0, column=2, sticky="ew", padx=14)
+            val.grid(row=0, column=3, padx=(0, 10))
+            w.switch(fr, "", lambda exe=exe: save_app(exe), variable=on).grid(row=0, column=4, padx=(0, 14))
         for exe, spec in apps.items():
             row(exe, spec)
+        trow = ctk.CTkFrame(card, fg_color="transparent")
+        trow.pack(fill="x", padx=22, pady=(10, 0))
+        self.aa_btn = w.button(trow, "Sprawdź dźwięk (7 s)", self._test_audio, "ghost", height=36, width=190)
+        self.aa_btn.pack(side="left")
+        w.label(trow, "Puść coś w Discordzie / grze / przeglądarce i kliknij - zobaczysz, co się nagrywa.", "small", c.muted).pack(side="left", padx=12)
+        self.aa_result = w.label(card, "", "small", c.muted, wraplength=760)
+        self.aa_result.pack(fill="x", padx=22, pady=(6, 0))
         w.label(card, "● = program działa teraz. 100% = bez zmian, 0% = wyciszony, 200% = dwa razy głośniej.", "small", c.muted).pack(fill="x", padx=22, pady=(6, 2))
         extra = sorted(n for n in live if n not in apps and n not in ("system.exe",) and not n.startswith(("svchost", "runtime", "conhost", "dwm", "csrss", "services", "lsass", "wininit", "winlogon", "explorer", "searchhost", "startmenu", "textinput", "ctfmon", "sihost", "fontdrv", "taskhost", "aderis")))
         if extra:
@@ -627,6 +637,57 @@ class ClipsPage(Page):
             om.configure(command=add)
             om.pack()
         w.label(card, "", "small", c.muted).pack(pady=(0, 6))
+
+    def _test_audio(self) -> None:
+        import tempfile
+        import time as _t
+        cfg = _cfg(self.app)
+        self.aa_btn.configure(state="disabled", text="Nasłuchuję…")
+        self.aa_result.configure(text="Nagrywam 7 sekund - puść teraz dźwięk w programach z listy.", text_color=theme.c.muted)
+
+        def work():
+            base = Path(tempfile.mkdtemp(prefix="aderis-aatest-"))
+            mgr = appaudio.AppAudio()
+            mgr.start(base, cfg["app_audio"], cfg["game_exes"])
+            _t.sleep(7.5)
+            res = mgr.status_all()
+            targets = list(mgr._targets())
+            mgr.stop()
+            _t.sleep(0.3)
+            return res, targets, appaudio.running_exes()
+
+        def done(r):
+            st, targets, live = r
+            lines, good = [], False
+            for exe in targets:
+                if exe not in live:
+                    continue
+                msg = st.get(exe, "")
+                if msg.startswith("ok"):
+                    peak = 0
+                    if "szczyt=" in msg:
+                        try:
+                            peak = int(msg.split("szczyt=")[1].split()[0])
+                        except ValueError:
+                            pass
+                    snd = f"słychać dźwięk (poziom {peak})" if peak > 20 else "działa, ale cisza (nic nie grało)"
+                    good = good or peak > 20
+                    lines.append(f"✓ {appaudio.friendly(exe)}: {snd}")
+                elif msg:
+                    lines.append(f"✗ {appaudio.friendly(exe)}: {msg}")
+                else:
+                    lines.append(f"? {appaudio.friendly(exe)}: brak odpowiedzi pomocnika")
+            if appaudio.SYSTEM in st:
+                lines.append(f"Plan awaryjny (cały dźwięk systemu): {st[appaudio.SYSTEM]}")
+            if not lines:
+                lines = ["Żaden włączony program nie jest teraz uruchomiony - uruchom np. Discord lub grę i spróbuj jeszcze raz."]
+            self.aa_btn.configure(state="normal", text="Sprawdź dźwięk (7 s)")
+            self.aa_result.configure(text="\n".join(lines), text_color=c.success if good else c.warning)
+
+        def fail(e):
+            self.aa_btn.configure(state="normal", text="Sprawdź dźwięk (7 s)")
+            self.aa_result.configure(text=f"Test nie wyszedł: {e}", text_color=c.danger)
+        self.app.bg.run(work, done, fail)
 
     def _pick_folder(self) -> None:
         from tkinter import filedialog

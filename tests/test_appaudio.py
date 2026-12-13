@@ -65,3 +65,13 @@ def test_attach_app_audio_end_to_end(tmp_path, monkeypatch):
     assert cl.attach_app_audio(ff, video, mgr, t_end)
     r = subprocess.run([ff, "-hide_banner", "-i", str(video)], capture_output=True, text=True)
     assert "Audio:" in r.stderr
+
+
+def test_status_all_and_system_name(tmp_path):
+    mgr = aa.AppAudio()
+    mgr.base, mgr.apps = tmp_path, {"discord.exe": {"on": True, "vol": 80}}
+    (tmp_path / "discord").mkdir()
+    (tmp_path / "discord" / "status.txt").write_text("błąd: Initialize[A]: 0x88890008", encoding="utf-8")
+    st = mgr.status_all()
+    assert st["discord.exe"].startswith("błąd")
+    assert aa.friendly(aa.SYSTEM) == "Cały dźwięk systemu"

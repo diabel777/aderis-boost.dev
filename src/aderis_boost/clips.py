@@ -380,6 +380,7 @@ def attach_app_audio(ffmpeg: Path, video: Path, apps, t_to: float) -> bool:
         tmp = Path(tempfile.mkdtemp(prefix="aderis-mix-"))
         try:
             tracks = apps.build_tracks(t_to - dur, t_to, tmp)
+            log.info("Dźwięk aplikacji: statusy=%s, ścieżek=%d", apps.status_all(), len(tracks))
             if not tracks:
                 return False
             out = tmp / "mixed.mp4"
