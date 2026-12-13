@@ -7,7 +7,7 @@ from pathlib import Path
 
 import customtkinter as ctk
 
-from ... import clips as cl
+from ... import appaudio, clips as cl
 from .. import overlay, theme, widgets as w
 from ..app import Page
 from ..theme import c
@@ -40,6 +40,20 @@ def _settings(app) -> dict:
     return dict(app.settings.get("clips") or {})
 
 
+def _app_audio(s: dict) -> dict:
+    apps = appaudio.default_apps()
+    for exe, v in (s.get("app_audio") or {}).items():
+        apps[exe.lower()] = {"on": bool(v.get("on", True)), "vol": int(v.get("vol", 100))}
+    return apps
+
+
+def _game_exes(app) -> list:
+    out = []
+    for g in getattr(app, "games", []) or []:
+        out += [e.lower() for e in g.get("exes", [])]
+    return out
+
+
 def _cfg(app) -> dict:
     s = _settings(app)
     cl.set_folder(s.get("folder", ""))
@@ -53,6 +67,7 @@ def _cfg(app) -> dict:
             "limit_gb": s.get("limit_gb", 0), "hk_save": s.get("hk_save", DEFAULT_HK["hk_save"]), "hk_rec": s.get("hk_rec", DEFAULT_HK["hk_rec"]),
             "hk_shot": s.get("hk_shot", DEFAULT_HK["hk_shot"]), "sound": s.get("sound", True), "overlay": s.get("overlay", True),
             "auto_game": s.get("auto_game", False), "fav": set(s.get("fav", [])),
+            "app_audio_on": s.get("app_audio_on", True), "app_audio": _app_audio(s), "game_exes": _game_exes(app),
             "input_args": cl.capture_input(fps, "desktop", bool(s.get("cursor", False)), rect),
             "shot_args": cl.capture_input(1, "desktop", bool(s.get("cursor", False)), rect)}
 
@@ -274,7 +289,9 @@ class ClipsPage(Page):
         cl.set_folder(_settings(app).get("folder", ""))
         self.setup = w.card(self)
         self.setup.pack(fill="x")
-        self.tabs = ctk.CTkSegmentedButton(self, values=["Nagrywanie", "Biblioteka", "Ustawienia"], command=self._tab, height=36)
+        self.tabs = ctk.CTkSegmentedButton(self, values=["Nagrywanie", "Biblioteka", "Ustawienia"], command=self._tab, height=40,
+                                           font=theme.font("body", "bold"), selected_color=c.accent, selected_hover_color=c.accent_hover,
+                                           unselected_color=c.card, unselected_hover_color=c.card_hover, text_color=c.text)
         self.tabs.pack(fill="x", pady=(0, 10))
         self.stack = ctk.CTkFrame(self, fg_color="transparent")
         self.stack.pack(fill="both", expand=True)
@@ -339,6 +356,9 @@ class ClipsPage(Page):
         s.update(kw)
         self.app.settings.set("clips", s)
         self.app.settings.save()
+        rec = _state.get("rec")
+        if rec is not None and getattr(rec, "apps", None) is not None:          # zmiana głośności działa od razu, bez restartu powtórki
+            rec.apps.apps = _app_audio(s)
 
     def _status_safe(self) -> None:
         try:
@@ -507,6 +527,8 @@ class ClipsPage(Page):
         toggle("overlay", "Komunikat na ekranie po zapisaniu", "Mała nakładka u góry ekranu (w prawdziwym pełnym ekranie gry Windows jej nie pokaże - wtedy działa sam dźwięk).", True)
         w.label(au, "", "small", c.muted).pack(pady=(0, 6))
 
+        self._build_app_audio(f, cfg, s)
+
         q = w.card(f)
         q.pack(fill="x", pady=(14, 0))
         w.label(q, "Jakość i wygląd klipu", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 4))
@@ -545,6 +567,66 @@ class ClipsPage(Page):
         w.button(bt, "Otwórz", lambda: (cl.clips_dir().mkdir(parents=True, exist_ok=True), w.open_path(cl.clips_dir())), "ghost", height=32, width=80).pack(side="left", padx=6)
         menu(m, "Limit miejsca", "Gdy klipy zajmą więcej, najstarsze są usuwane po zapisaniu nowego.", LIMITS, "limit_gb", 150, current=cfg["limit_gb"])
         w.label(m, "", "small", c.muted).pack(pady=(0, 6))
+
+    def _build_app_audio(self, f, cfg: dict, s: dict) -> None:
+        card = w.card(f)
+        card.pack(fill="x", pady=(14, 0))
+        w.label(card, "Głośność aplikacji w klipach", "heading", c.text, "bold").pack(fill="x", padx=22, pady=(18, 0))
+        w.label(card, "Każdy program nagrywa się osobno, więc możesz np. ściszyć Discorda, a zostawić głośną grę. Zmiany działają TYLKO w klipie "
+                      "- w twoich słuchawkach nic się nie zmienia. Gry z katalogu są nagrywane automatycznie.", "small", c.muted,
+                wraplength=760).pack(fill="x", padx=22, pady=(0, 4))
+        if not appaudio.supported():
+            w.label(card, "Ta funkcja potrzebuje Windows 10 (wersja 2004 lub nowsza) albo Windows 11.", "small", c.warning).pack(fill="x", padx=22, pady=(0, 14))
+            return
+        _, r = w.setting_row(card, "Nagrywaj dźwięk aplikacji", "Wyłącz, jeśli klipy mają być bez dźwięku.")
+        main = w.switch(r, "", lambda: (self._save_cfg(app_audio_on=bool(main.get())), self._status_safe()))
+        main.pack()
+        if cfg["app_audio_on"]:
+            main.select()
+        apps = dict(cfg["app_audio"])
+        live = appaudio.running_exes()
+        self._aa_vars: dict = {}
+
+        def save_app(exe: str) -> None:
+            st = self._aa_vars[exe]
+            cur = _settings(self.app).get("app_audio") or {}
+            cur[exe] = {"on": bool(st["on"].get()), "vol": int(st["vol"].get())}
+            self._save_cfg(app_audio=cur)
+
+        def row(exe: str, spec: dict) -> None:
+            fr = ctk.CTkFrame(card, fg_color="transparent")
+            fr.pack(fill="x", padx=22, pady=3)
+            name = appaudio.friendly(exe) + ("  ●" if exe in live else "")
+            w.label(fr, name, "body", c.success if exe in live else c.text, "bold", width=170).pack(side="left")
+            on = tk.BooleanVar(value=bool(spec["on"]))
+            vol = tk.IntVar(value=int(spec["vol"]))
+            self._aa_vars[exe] = {"on": on, "vol": vol}
+            val = w.label(fr, f"{vol.get()}%", "small", c.muted, width=48)
+            sl = ctk.CTkSlider(fr, from_=0, to=200, number_of_steps=40, variable=vol, width=300, progress_color=c.accent,
+                               command=lambda v, val=val: val.configure(text=f"{int(float(v))}%"))
+            sl.configure(command=lambda v, val=val, exe=exe: (val.configure(text=f"{int(float(v))}%"), save_app(exe)))
+            w.switch(fr, "", lambda exe=exe: save_app(exe), variable=on).pack(side="left", padx=(0, 10))
+            sl.pack(side="left")
+            val.pack(side="left", padx=8)
+        for exe, spec in apps.items():
+            row(exe, spec)
+        w.label(card, "● = program działa teraz. 100% = bez zmian, 0% = wyciszony, 200% = dwa razy głośniej.", "small", c.muted).pack(fill="x", padx=22, pady=(6, 2))
+        extra = sorted(n for n in live if n not in apps and n not in ("system.exe",) and not n.startswith(("svchost", "runtime", "conhost", "dwm", "csrss", "services", "lsass", "wininit", "winlogon", "explorer", "searchhost", "startmenu", "textinput", "ctfmon", "sihost", "fontdrv", "taskhost", "aderis")))
+        if extra:
+            _, r = w.setting_row(card, "Dodaj inny program", "Np. grę, której nie ma na liście. Wybierz uruchomiony program.")
+            om = w.option_menu(r, ["Wybierz…"] + extra[:80], width=210)
+            om.set("Wybierz…")
+
+            def add(v):
+                if v == "Wybierz…":
+                    return
+                cur = _settings(self.app).get("app_audio") or {}
+                cur[v] = {"on": True, "vol": 100}
+                self._save_cfg(app_audio=cur)
+                self._build_settings()
+            om.configure(command=add)
+            om.pack()
+        w.label(card, "", "small", c.muted).pack(pady=(0, 6))
 
     def _pick_folder(self) -> None:
         from tkinter import filedialog

@@ -81,6 +81,10 @@ def _drop_admin() -> bool:
 
 
 def main() -> int:
+    if "--app-audio" in sys.argv:                  # proces pomocniczy: nagrywa dźwięk jednej aplikacji (bez okna)
+        i = sys.argv.index("--app-audio")
+        from . import appaudio
+        return appaudio.run_helper(int(sys.argv[i + 1]), sys.argv[i + 2])
     paths.ensure_dirs()
     setup_logging()
     from . import migrate

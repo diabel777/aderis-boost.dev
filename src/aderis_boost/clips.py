@@ -369,6 +369,33 @@ def probe_duration(ffmpeg: Path, f: Path) -> float:
     return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else 0.0
 
 
+def attach_app_audio(ffmpeg: Path, video: Path, apps, t_to: float) -> bool:
+    """Dokleja do gotowego pliku wideo dźwięk wybranych aplikacji (każda z własną głośnością). Zwraca True, gdy się udało.
+    Gdy nic nie było słychać albo coś pójdzie nie tak, plik zostaje bez zmian."""
+    try:
+        from . import appaudio as aa
+        dur = probe_duration(ffmpeg, video)
+        if dur < 0.5:
+            return False
+        tmp = Path(tempfile.mkdtemp(prefix="aderis-mix-"))
+        try:
+            tracks = apps.build_tracks(t_to - dur, t_to, tmp)
+            if not tracks:
+                return False
+            out = tmp / "mixed.mp4"
+            r = _run(aa.mix_command(ffmpeg, video, tracks, out), 300)
+            if r.returncode != 0 or not out.exists() or out.stat().st_size < 1000:
+                log.warning("Miks dźwięku aplikacji nie wyszedł: %s", (r.stderr or "")[-300:])
+                return False
+            os.replace(out, video)
+            return True
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    except Exception:
+        log.warning("attach_app_audio", exc_info=True)
+        return False
+
+
 def thumbnail(ffmpeg: Path, f: Path, at: float = 0.5) -> Optional[Path]:
     thumbs_dir().mkdir(parents=True, exist_ok=True)
     out = thumbs_dir() / (f.stem + ".jpg")
@@ -539,6 +566,16 @@ class Recorder:
         self.cfg: dict = {}
         self.started = 0.0
         self.error = ""
+        self.apps = None                                      # appaudio.AppAudio, gdy włączony dźwięk aplikacji
+
+    def _start_apps(self, cfg: dict) -> None:
+        from . import appaudio as aa
+        if self.apps:
+            self.apps.stop()
+            self.apps = None
+        if cfg.get("app_audio_on") and aa.supported():
+            self.apps = aa.AppAudio()
+            self.apps.start(buffer_dir().parent / "aderis-app-audio", cfg.get("app_audio") or {}, cfg.get("game_exes") or [])
 
     @property
     def running(self) -> bool:
@@ -563,6 +600,7 @@ class Recorder:
             self.out = new_clip_path("Nagranie")
             cmd = record_command(ff, self.out, self.enc, **kw)
         log.info("Start nagrywania (%s, %s)", mode, self.enc)
+        self._start_apps(self.cfg)
         self.proc = subprocess.Popen([str(x) for x in cmd], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                      creationflags=NO_WINDOW)
         self.started = time.time()
@@ -579,6 +617,8 @@ class Recorder:
     def stop(self) -> Optional[Path]:
         p, self.proc = self.proc, None
         if not p:
+            if self.apps:
+                self.apps.stop()
             return None
         try:
             if p.poll() is None and p.stdin:
@@ -590,15 +630,26 @@ class Recorder:
             p.wait(timeout=12)
         except subprocess.TimeoutExpired:
             p.kill()
-        if self.mode == "record":
-            return self.out if self.out and self.out.exists() else None
-        return None
+        t_end = time.time()
+        res = self.out if self.mode == "record" and self.out and self.out.exists() else None
+        if self.apps:
+            if res:
+                attach = attach_app_audio(ffmpeg_exe(), res, self.apps, t_end)
+                log.info("Dźwięk aplikacji w nagraniu: %s", attach)
+            self.apps.stop()
+            self.apps = None
+        return res
 
     def save_replay(self) -> Path:
         ff = ffmpeg_exe()
         if not ff or self.mode != "replay" or not self.running:
             raise RuntimeError("Powtórka nie jest włączona.")
-        return save_replay(ff, buffer_dir(), new_clip_path("Powtórka"), self.cfg.get("seconds", 60), bool(self.cfg.get("audio")), is_hevc(self.enc))
+        t_end = time.time()
+        out = save_replay(ff, buffer_dir(), new_clip_path("Powtórka"), self.cfg.get("seconds", 60), bool(self.cfg.get("audio")), is_hevc(self.enc))
+        if self.apps and self.apps.active:
+            ok = attach_app_audio(ff, out, self.apps, t_end)
+            log.info("Dźwięk aplikacji w powtórce: %s", ok)
+        return out
 
 
 # --------------------------------------------------------------------------- skróty klawiszowe (RegisterHotKey - zwykłe API okna)
