@@ -10,6 +10,7 @@ import customtkinter as ctk
 from ... import appaudio, clips as cl
 from .. import overlay, theme, widgets as w
 from ..app import Page
+from ..editor import ClipEditor
 from ..theme import c
 
 log = logging.getLogger(__name__)
@@ -105,7 +106,7 @@ def _after_save() -> None:
 def _hk_save() -> None:
     try:
         p = _state["rec"].save_replay()
-        _toast(f"Zapisano klip: {p.name}")
+        _toast(f"Zapisano klip: {p.name}" + (f" ({cl.audio_note})" if cl.audio_note else ""), "ok" if not cl.audio_note.startswith(("bez", "nie")) else "warn")
         _after_save()
         _refresh_page()
     except Exception as e:  # noqa: BLE001
@@ -183,94 +184,6 @@ def auto_game_tick(app) -> None:
         _refresh_page()
 
 
-class Timeline(tk.Canvas):
-    """Oś czasu: klik = przewiń, przeciąganie uchwytów = zaznaczenie fragmentu do wycięcia."""
-
-    PAD = 12
-
-    def __init__(self, master, on_seek, on_range, **kw):
-        super().__init__(master, height=100, bg=c.card, highlightthickness=0, **kw)
-        self._strip, self._strip_tk, self._strip_w = None, None, 0
-        self.on_seek, self.on_range = on_seek, on_range
-        self.dur, self.a, self.b, self.pos = 1.0, 0.0, 1.0, 0.0
-        self._drag = None
-        self.bind("<Button-1>", self._down)
-        self.bind("<B1-Motion>", self._move)
-        self.bind("<ButtonRelease-1>", self._up)
-        self.bind("<Configure>", lambda _e: self.redraw())
-
-    def set(self, dur: float, a: float, b: float, pos: float) -> None:
-        self.dur, self.a, self.b, self.pos = max(0.1, dur), a, b, pos
-        self.redraw()
-
-    def _x(self, t: float) -> float:
-        return self.PAD + (max(self.winfo_width(), 100) - 2 * self.PAD) * t / self.dur
-
-    def _t(self, x: float) -> float:
-        return max(0.0, min(self.dur, (x - self.PAD) / max(1, self.winfo_width() - 2 * self.PAD) * self.dur))
-
-    def set_strip(self, img) -> None:
-        """Pasek miniatur klipu (PIL.Image) rysowany pod zaznaczeniem."""
-        self._strip, self._strip_tk, self._strip_w = img, None, 0
-        self.redraw()
-
-    def _strip_image(self, width: int, height: int):
-        if self._strip is None:
-            return None
-        if self._strip_tk is None or self._strip_w != width:
-            from PIL import Image, ImageTk
-            self._strip_tk = ImageTk.PhotoImage(self._strip.resize((width, height), Image.BILINEAR))
-            self._strip_w = width
-        return self._strip_tk
-
-    def redraw(self) -> None:
-        self.delete("all")
-        wd = max(self.winfo_width(), 100)
-        x0, x1, y0, y1 = self.PAD, wd - self.PAD, 20, 68
-        im = self._strip_image(max(10, x1 - x0), y1 - y0)
-        if im:
-            self.create_image(x0, y0, image=im, anchor="nw")
-        else:
-            self.create_rectangle(x0, y0, x1, y1, fill=theme.blend(c.card, "#FFFFFF", 0.12), outline="")
-        xa, xb = self._x(self.a), self._x(self.b)
-        self.create_rectangle(x0, y0, xa, y1, fill="#000000", outline="", stipple="gray50")      # poza zaznaczeniem - przygaszone
-        self.create_rectangle(xb, y0, x1, y1, fill="#000000", outline="", stipple="gray50")
-        self.create_rectangle(xa, y0 - 2, xb, y1 + 2, outline=c.accent, width=2)
-        for t in (self.a, self.b):
-            x = self._x(t)
-            self.create_rectangle(x - 5, y0 - 6, x + 5, y1 + 6, fill=c.accent, outline="#FFFFFF")
-        x = self._x(self.pos)
-        self.create_line(x, 10, x, y1 + 8, fill="#FF4D6D", width=2)
-        self.create_text(xa, y1 + 18, text=_fmt(self.a), fill=c.muted, font=("Segoe UI", 8))
-        self.create_text(xb, y1 + 18, text=_fmt(self.b), fill=c.muted, font=("Segoe UI", 8))
-
-    def _down(self, e) -> None:
-        if abs(e.x - self._x(self.a)) < 9:
-            self._drag = "a"
-        elif abs(e.x - self._x(self.b)) < 9:
-            self._drag = "b"
-        else:
-            self._drag = "seek"
-            self.on_seek(self._t(e.x))
-
-    def _move(self, e) -> None:
-        t = self._t(e.x)
-        if self._drag == "a":
-            self.a = min(t, self.b - 0.3)
-        elif self._drag == "b":
-            self.b = max(t, self.a + 0.3)
-        elif self._drag == "seek":
-            self.pos = t
-        self.redraw()
-
-    def _up(self, e) -> None:
-        if self._drag in ("a", "b"):
-            self.on_range(self.a, self.b)
-        elif self._drag == "seek":
-            self.on_seek(self._t(e.x))
-        self._drag = None
-
-
 class ClipsPage(Page):
     title = "Klipy"
     subtitle = "Powtórka ostatnich sekund, nagrywanie, oglądanie i edytowanie klipów - bez wychodzenia z aplikacji."
@@ -279,13 +192,6 @@ class ClipsPage(Page):
         super().__init__(master, app)
         _state["app"] = app
         self.rec: cl.Recorder = _state["rec"]
-        self.player: cl.FramePlayer | None = None
-        self.cur: Path | None = None
-        self.dur = self.pos = self.mark_a = self.mark_b = 0.0
-        self._latest = None
-        self._img = None
-        self._playing = False
-        self._dragging = False
         cl.set_folder(_settings(app).get("folder", ""))
         self.setup = w.card(self)
         self.setup.pack(fill="x")
@@ -305,7 +211,6 @@ class ClipsPage(Page):
         self._build_settings()
         self.tabs.set("Nagrywanie")
         self._tab("Nagrywanie")
-        self.after(100, self._tick)
 
     def _tab(self, name: str) -> None:
         for f in self.frames.values():
@@ -418,6 +323,12 @@ class ClipsPage(Page):
     def _status(self) -> None:
         r = self.rec
         cfg = _cfg(self.app)
+        try:                                              # przełącznik zawsze pokazuje prawdziwy stan (także po F9/F10 i auto-starcie)
+            want = r.running and r.mode == "replay"
+            if want != bool(self.sw.get()):
+                (self.sw.select if want else self.sw.deselect)()
+        except (AttributeError, tk.TclError):
+            pass
         if r.running:
             game = f" - {cl.current_game}" if cl.current_game else ""
             self.status.configure(text=("● Powtórka włączona" if r.mode == "replay" else "● Nagrywanie…") + game + f" ({r.enc})", text_color=c.success)
@@ -438,10 +349,12 @@ class ClipsPage(Page):
 
         def work():
             if on:
+                if self.rec.running and self.rec.mode == "replay":
+                    return                                   # już działa (np. włączyła się sama przy starcie gry)
                 if self.rec.running:
-                    raise RuntimeError("Najpierw zatrzymaj nagrywanie.")
+                    raise RuntimeError("Najpierw zatrzymaj nagrywanie (F10).")
                 self.rec.start("replay", _cfg(self.app))
-            else:
+            elif self.rec.running and self.rec.mode == "replay":
                 self.rec.stop()
 
         def done(_):
@@ -454,6 +367,7 @@ class ClipsPage(Page):
         def fail(e):
             self.sw.deselect()
             self.status.configure(text=str(e))
+            self.app.toast.show(str(e), "warn", 5000)
         self.app.bg.run(work, done, fail)
 
     def _save_replay(self) -> None:
@@ -462,7 +376,7 @@ class ClipsPage(Page):
             return
 
         def done(p):
-            self.app.toast.show("Zapisano: " + p.name, "ok")
+            self.app.toast.show("Zapisano: " + p.name + (f" ({cl.audio_note})" if cl.audio_note else ""), "warn" if cl.audio_note.startswith(("bez", "nie")) else "ok", 6000)
             _after_save()
             self.refresh()
         self.app.bg.run(self.rec.save_replay, done, lambda e: self.app.toast.show(str(e), "warn", 5000))
@@ -738,203 +652,34 @@ class ClipsPage(Page):
     # ------------------------------------------------------------------ zakładka: biblioteka + edytor
     def _build_lib(self) -> None:
         f = self.frames["Biblioteka"]
-        self.viewer = w.card(f)
         self.lib = w.card(f)
         self.lib.pack(fill="x", pady=(0, 20))
-        v = self.viewer
-        self.vtitle = w.label(v, "", "heading", c.text, "bold")
-        self.vtitle.pack(fill="x", padx=22, pady=(16, 6))
-        self.screen = tk.Label(v, bg="#000000", bd=0)
-        self.screen.pack(padx=22)
-        pl = ctk.CTkFrame(v, fg_color="transparent")
-        pl.pack(fill="x", padx=22, pady=(8, 0))
-        self.play_btn = w.button(pl, "Odtwórz", self._toggle_play, "primary", height=34, width=100)
-        self.play_btn.pack(side="left")
-        w.button(pl, "−5 s", lambda: self._jump(-5), "ghost", height=34, width=60).pack(side="left", padx=(8, 0))
-        w.button(pl, "+5 s", lambda: self._jump(5), "ghost", height=34, width=60).pack(side="left", padx=(6, 0))
-        self.tlabel = w.label(pl, "0:00 / 0:00", "small", c.muted)
-        self.tlabel.pack(side="right")
-        self.timeline = Timeline(v, self._seek, self._range_changed)
-        self.timeline.pack(fill="x", padx=22, pady=(6, 0))
-        ed = ctk.CTkFrame(v, fg_color="transparent")
-        ed.pack(fill="x", padx=22, pady=(4, 0))
-        w.button(ed, "Początek tutaj", lambda: self._mark("a"), "ghost", height=32, width=130).pack(side="left")
-        w.button(ed, "Koniec tutaj", lambda: self._mark("b"), "ghost", height=32, width=120).pack(side="left", padx=8)
-        self.range_lbl = w.label(ed, "", "small", c.muted)
-        self.range_lbl.pack(side="left", padx=8)
-        w.label(v, "Eksport", "body", c.text, "bold").pack(fill="x", padx=22, pady=(12, 2))
-        ex = ctk.CTkFrame(v, fg_color="transparent")
-        ex.pack(fill="x", padx=22)
-        self.o_speed = self._om(ex, "Tempo", list(SPEEDS), "1x")
-        self.o_res = self._om(ex, "Rozmiar", list(EXPORT_RES), "Jak oryginał")
-        self.o_vol = self._om(ex, "Dźwięk", list(VOLUMES), "Bez zmian")
-        self.o_fmt = self._om(ex, "Format", ["MP4", "GIF"], "MP4")
-        self.exact = w.checkbox(v, "Dokładne cięcie (wolniej, bez tego cięcie bywa o ułamek sekundy przesunięte)")
-        self.exact.pack(anchor="w", padx=22, pady=(6, 0))
-        b = ctk.CTkFrame(v, fg_color="transparent")
-        b.pack(fill="x", padx=22, pady=(8, 16))
-        w.button(b, "Eksportuj jako nowy klip", self._export, "primary", height=38, width=210).pack(side="left")
-        w.button(b, "Zapisz klatkę", self._frame, "ghost", height=38, width=130).pack(side="left", padx=8)
-        w.button(b, "Zmień nazwę", self._rename, "ghost", height=38, width=130).pack(side="left")
-        w.button(b, "W odtwarzaczu", lambda: self.cur and w.open_path(self.cur), "ghost", height=38, width=140).pack(side="left", padx=8)
-        w.button(b, "Zamknij", self._close, "ghost", height=38, width=90).pack(side="right")
+        self.editor = ClipEditor(f, self.app, lambda: _cfg(self.app), self.refresh, lambda: self.editor.pack_forget(), self._renamed)
 
-    def _om(self, parent, title: str, values: list, default: str):
-        box = ctk.CTkFrame(parent, fg_color="transparent")
-        box.pack(side="left", padx=(0, 10))
-        w.label(box, title, "small", c.muted).pack(anchor="w")
-        om = w.option_menu(box, values, None, width=130)
-        om.set(default)
-        om.pack()
-        return om
+    @property
+    def cur(self):
+        return self.editor.cur if getattr(self, "editor", None) else None
 
-    def _open(self, f: Path) -> None:
-        ff = cl.ffmpeg_exe()
-        if not ff:
-            w.open_path(f)
-            return
-        self._close()
-        self.cur = f
-        self.vtitle.configure(text=f.name)
-        self.viewer.pack(fill="x", pady=(0, 14), before=self.lib)
-
-        def done(d):
-            self.dur = d
-            self.mark_a, self.mark_b = 0.0, d
-            self.timeline.set_strip(None)
-            self.timeline.set(d, 0.0, d, 0.0)
-            self._range()
-            self._play(0.0)
-
-            def strip_done(p):
-                if p and self.cur == f:
-                    from PIL import Image
-                    self.timeline.set_strip(Image.open(p).convert("RGB"))
-            self.app.bg.run(lambda: cl.filmstrip(ff, f, d), strip_done, lambda e: None)
-        self.app.bg.run(lambda: cl.probe_duration(ff, f), done)
-
-    def _play(self, start: float) -> None:
-        ff = cl.ffmpeg_exe()
-        if not ff or not self.cur:
-            return
-        if self.player:
-            self.player.stop()
-        self.player = cl.FramePlayer(ff, self.cur, 600, self._on_frame, 24)
-        self._playing = True
-        self.play_btn.configure(text="Pauza")
-        self.pos = start
-        self.player.play(start, on_end=lambda: self.app.bg.call(self._ended))
-
-    def _ended(self) -> None:
-        self._playing = False
-        self.play_btn.configure(text="Odtwórz")
-
-    def _on_frame(self, img, t: float) -> None:
-        self._latest = (img, t)                    # wątek dekodera tylko zostawia klatkę; rysuje wątek UI (_tick)
-
-    def _tick(self) -> None:
-        try:
-            if self._latest:
-                from PIL import ImageTk
-                img, t = self._latest
-                self._latest = None
-                self._img = ImageTk.PhotoImage(img)
-                self.screen.configure(image=self._img)
-                self.pos = t
-                self.timeline.set(self.dur, self.timeline.a, self.timeline.b, t)
-                self.tlabel.configure(text=f"{_fmt(t)} / {_fmt(self.dur)}")
-            self.after(33, self._tick)
-        except tk.TclError:
-            pass
-
-    def _toggle_play(self) -> None:
-        if self._playing and self.player:
-            self.player.stop()
-            self._playing = False
-            self.play_btn.configure(text="Odtwórz")
-        else:
-            self._play(0.0 if self.pos >= self.dur - 0.5 else self.pos)
-
-    def _jump(self, d: float) -> None:
-        self._play(max(0.0, min(self.dur - 0.2, self.pos + d)))
-
-    def _seek(self, t: float) -> None:
-        self._play(t)
-
-    def _range_changed(self, a: float, b: float) -> None:
-        self.mark_a, self.mark_b = a, b
-        self._range()
-
-    def _mark(self, which: str) -> None:
-        if which == "a":
-            self.mark_a = min(self.pos, self.mark_b - 0.3)
-        else:
-            self.mark_b = max(self.pos, self.mark_a + 0.3)
-        self.timeline.set(self.dur, self.mark_a, self.mark_b, self.pos)
-        self._range()
-
-    def _range(self) -> None:
-        self.range_lbl.configure(text=f"Fragment: {_fmt(self.mark_a)} – {_fmt(self.mark_b)}  ({max(0, self.mark_b - self.mark_a):.0f} s)")
-
-    def _export(self) -> None:
-        ff, src = cl.ffmpeg_exe(), self.cur
-        if not ff or not src:
-            return
-        gif = self.o_fmt.get() == "GIF"
-        out = cl.new_clip_path("Fragment").with_suffix(".gif" if gif else ".mp4")
-        a, b = self.mark_a, self.mark_b
-        kw = dict(speed=SPEEDS[self.o_speed.get()], height=EXPORT_RES[self.o_res.get()], volume=VOLUMES[self.o_vol.get()] or 1.0,
-                  mute=VOLUMES[self.o_vol.get()] == 0.0, fmt="gif" if gif else "mp4", exact=bool(self.exact.get()),
-                  quality=_cfg(self.app)["quality"])
-        codec = _cfg(self.app)["codec"]
-        self.app.toast.show("Eksportuję…", "info")
-
-        def work():
-            plain = kw["speed"] == 1.0 and not kw["height"] and kw["volume"] == 1.0 and not kw["exact"] and not gif
-            kw["enc"] = "libx264" if plain else cl.detect_encoder(ff, codec)
-            return cl.export(ff, src, out, a, b, **kw)
-        self.app.bg.run(work, lambda p: (self.app.toast.show("Zapisano: " + p.name, "ok"), self.refresh()),
-                        lambda e: self.app.toast.show(str(e), "err", 6000))
-
-    def _frame(self) -> None:
-        ff, src = cl.ffmpeg_exe(), self.cur
-        if not ff or not src:
-            return
-        out = cl.clips_dir() / f"Klatka {src.stem} {int(self.pos)}s.png"
-        self.app.bg.run(lambda: cl.save_frame(ff, src, self.pos, out), lambda p: self.app.toast.show("Zapisano klatkę: " + p.name, "ok"),
-                        lambda e: self.app.toast.show(str(e), "err"))
-
-    def _rename(self) -> None:
-        if not self.cur:
-            return
-        dlg = ctk.CTkInputDialog(text="Nowa nazwa klipu:", title="Zmień nazwę")
-        name = dlg.get_input()
-        if not name:
-            return
-        try:
-            old = self.cur.name
-            self.cur = cl.rename_clip(self.cur, name)
-            fav = _cfg(self.app)["fav"]
-            if old in fav:
-                fav.discard(old)
-                fav.add(self.cur.name)
-                self._save_cfg(fav=sorted(fav))
-        except RuntimeError as e:
-            self.app.toast.show(str(e), "warn")
-            return
-        self.vtitle.configure(text=self.cur.name)
+    def _renamed(self, old: str, new: Path) -> None:
+        fav = _cfg(self.app)["fav"]
+        if old in fav:
+            fav.discard(old)
+            fav.add(new.name)
+            self._save_cfg(fav=sorted(fav))
         self.refresh()
 
-    def _close(self) -> None:
-        if self.player:
-            self.player.stop()
-        self._playing = False
-        self.cur = None
-        self.viewer.pack_forget()
+    def _open(self, f: Path) -> None:
+        if not cl.ffmpeg_exe():
+            w.open_path(f)
+            return
+        self.editor.pack(fill="x", pady=(0, 14), before=self.lib)
+        self.editor.open(f)
 
     def destroy(self):
-        if self.player:
-            self.player.stop()
+        try:
+            self.editor.close(notify=False)
+        except Exception:                                  # noqa: BLE001
+            pass
         super().destroy()
 
     # ------------------------------------------------------------------ lista klipów
@@ -978,7 +723,7 @@ class ClipsPage(Page):
 
     def _thumb_async(self, ff, f: Path, lbl, sub) -> None:
         def done(res):
-            p, d = res
+            p, d, tr = res
             try:
                 if p:
                     from PIL import Image, ImageTk
@@ -986,10 +731,12 @@ class ClipsPage(Page):
                     im.thumbnail((160, 90))
                     lbl._img = ImageTk.PhotoImage(im)
                     lbl.configure(image=lbl._img, width=160, height=90)
-                sub.configure(text=f"{_fmt(d)} • {f.stat().st_size / 1048576:.0f} MB")
+                names = [t["title"] for t in tr if t["title"] != "Miks"]
+                snd = ("bez dźwięku" if not tr else "dźwięk: " + (", ".join(names) if names else "tak"))
+                sub.configure(text=f"{_fmt(d)} • {f.stat().st_size / 1048576:.0f} MB • {snd}", text_color=c.muted if tr else c.warning)
             except (tk.TclError, OSError):
                 pass
-        self.app.bg.run(lambda: (cl.thumbnail(ff, f), cl.probe_duration(ff, f)), done)
+        self.app.bg.run(lambda: (cl.thumbnail(ff, f), cl.probe_duration(ff, f), cl.audio_tracks(ff, f)), done)
 
     def _toggle_fav(self, f: Path) -> None:
         fav = _cfg(self.app)["fav"]
@@ -1000,6 +747,6 @@ class ClipsPage(Page):
     def _delete(self, f: Path) -> None:
         if w.confirm(self, "Usunąć klip?", f.name, "Usuń", danger=True):
             if self.cur == f:
-                self._close()
+                self.editor.close()
             cl.delete_clip(f)
             self.refresh()

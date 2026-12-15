@@ -83,6 +83,10 @@ class App(ctk.CTk):
         self.show_page("dashboard")
 
         self.after(400, self._style_window)
+        self._veil = None
+        self._veil_job = None
+        self._last_size = (0, 0)
+        self.after(1500, self._arm_resize_veil)
         self.after(1800, self._startup_tasks)
         self.after(2500, self._prebuild_pages)
         self._setup_background()
@@ -107,6 +111,44 @@ class App(ctk.CTk):
                     pass
             _set_icon()
             self.after(300, _set_icon)      # customtkinter podmienia ikonę po ~200 ms - ustawiamy ją jeszcze raz
+
+    # Podczas zmiany rozmiaru / przywracania okna customtkinter rysuje widgety z opóźnieniem (szare bloki).
+    # Na czas zmiany zakrywamy okno jednolitym tłem, a po ustaniu ruchu odsłaniamy już dopasowany układ.
+    def _arm_resize_veil(self) -> None:
+        self._last_size = (self.winfo_width(), self.winfo_height())
+        self.bind("<Configure>", self._on_configure, add="+")
+        self.bind("<Map>", lambda e: self._show_veil(220) if e.widget is self else None, add="+")
+
+    def _on_configure(self, e) -> None:
+        if e.widget is not self:
+            return
+        size = (e.width, e.height)
+        if size == self._last_size:
+            return
+        self._last_size = size
+        self._show_veil(170)
+
+    def _show_veil(self, ms: int) -> None:
+        try:
+            if self._veil is None:
+                self._veil = tk.Frame(self, bg=c.bg, bd=0, highlightthickness=0)
+            self._veil.configure(bg=c.bg)
+            self._veil.place(x=0, y=0, relwidth=1, relheight=1)
+            self._veil.lift()
+            if self._veil_job:
+                self.after_cancel(self._veil_job)
+            self._veil_job = self.after(ms, self._hide_veil)
+        except tk.TclError:
+            pass
+
+    def _hide_veil(self) -> None:
+        self._veil_job = None
+        try:
+            self.update_idletasks()
+            if self._veil is not None:
+                self._veil.place_forget()
+        except tk.TclError:
+            pass
 
     def rebuild_ui(self, page: str = "dashboard") -> None:
         """Przeładowuje wygląd (motyw) bez restartu aplikacji: odbudowuje panele, a okno, pad, tray i zadania zostają."""

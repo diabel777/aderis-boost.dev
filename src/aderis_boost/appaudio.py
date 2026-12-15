@@ -192,21 +192,29 @@ def has_sound(pcm: bytes) -> bool:
     return bool(pcm.strip(b"\x00"))
 
 
-def mix_command(ffmpeg, video: Path, tracks: list[tuple[Path, float]], out: Path, cut_s: float = 0.0) -> list:
-    """ffmpeg: obraz z `video` + zmiksowane ścieżki PCM (plik, mnożnik głośności) -> `out` (AAC)."""
+def mix_command(ffmpeg, video: Path, tracks: list, out: Path) -> list:
+    """ffmpeg: obraz z `video` + dźwięk aplikacji -> `out` (AAC). tracks = [(plik_pcm, głośność, nazwa)].
+    Ścieżka 1 = gotowy miks (to słychać w każdym odtwarzaczu), kolejne = osobne ścieżki programów w oryginalnej głośności -
+    dzięki nim można je potem ściszać/wyciszać w edytorze."""
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", video]
-    for p, _v in tracks:
-        cmd += ["-f", "s16le", "-ar", str(RATE), "-ac", str(CHANNELS), "-i", p]
-    parts, labels = [], []
-    for i, (_p, vol) in enumerate(tracks, start=1):
-        parts.append(f"[{i}:a]volume={max(0.0, vol):.3f}[a{i}]")
-        labels.append(f"[a{i}]")
+    for t in tracks:
+        cmd += ["-f", "s16le", "-ar", str(RATE), "-ac", str(CHANNELS), "-i", t[0]]
+    parts, mixin, raws = [], [], []
+    for i, t in enumerate(tracks, start=1):
+        parts.append(f"[{i}:a]asplit=2[raw{i}][mi{i}]")
+        parts.append(f"[mi{i}]volume={max(0.0, t[1]):.3f}[a{i}]")
+        mixin.append(f"[a{i}]")
+        raws.append(f"[raw{i}]")
     if len(tracks) == 1:
-        parts.append(f"{labels[0]}alimiter=limit=0.97[aout]")
+        parts.append(f"{mixin[0]}alimiter=limit=0.97[aout]")
     else:
-        parts.append(f"{''.join(labels)}amix=inputs={len(tracks)}:duration=longest:normalize=0,alimiter=limit=0.97[aout]")
-    return [*cmd, "-filter_complex", ";".join(parts), "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "160k",
-            "-shortest", "-movflags", "+faststart", out]
+        parts.append(f"{''.join(mixin)}amix=inputs={len(tracks)}:duration=longest:normalize=0,alimiter=limit=0.97[aout]")
+    cmd += ["-filter_complex", ";".join(parts), "-map", "0:v", "-map", "[aout]", "-metadata:s:a:0", "handler_name=Miks"]
+    if len(tracks) > 1:
+        for k, t in enumerate(tracks, start=1):
+            name = t[2] if len(t) > 2 else f"Ścieżka {k}"
+            cmd += ["-map", raws[k - 1], f"-metadata:s:a:{k}", f"handler_name={name}"]
+    return [*cmd, "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", out]
 
 
 # --------------------------------------------------------------------------- menedżer (po stronie aplikacji)
@@ -335,7 +343,7 @@ class AppAudio:
                 out[exe] = "start"
         return out
 
-    def build_tracks(self, t_from: float, t_to: float, tmp: Path) -> list[tuple[Path, float]]:
+    def build_tracks(self, t_from: float, t_to: float, tmp: Path) -> list[tuple[Path, float, str]]:
         """Przygotowuje ścieżki PCM (tylko te, w których coś słychać) z głośnością."""
         tracks = []
         tmp.mkdir(parents=True, exist_ok=True)
@@ -352,7 +360,7 @@ class AppAudio:
             if pcm and has_sound(pcm):
                 p = tmp / f"{exe.replace('.exe', '')}.pcm"
                 p.write_bytes(pcm)
-                tracks.append((p, vol))
+                tracks.append((p, vol, friendly(exe)))
         return tracks
 
 

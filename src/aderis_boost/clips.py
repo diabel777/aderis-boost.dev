@@ -304,9 +304,13 @@ def atempo_chain(speed: float) -> str:
 
 def edit_command(ffmpeg: Path, src: Path, out: Path, start: float, end: float, *, speed: float = 1.0, height: int = 0,
                  mute: bool = False, volume: float = 1.0, fmt: str = "mp4", enc: str = "libx264", quality: str = "normal",
-                 has_audio: bool = True, exact: bool = False) -> list:
-    """Jedno polecenie eksportu: przycięcie + tempo + rozmiar + dźwięk + format (MP4 / GIF)."""
+                 has_audio: bool = True, exact: bool = False, tracks: Optional[list] = None, music: Optional[dict] = None) -> list:
+    """Jedno polecenie eksportu: przycięcie + tempo + rozmiar + dźwięk + format (MP4 / GIF).
+    tracks=[(indeks_ścieżki, głośność)] i music={'path','start','vol'} włączają edycję dźwięku z miksem ścieżek i muzyką."""
     speed = max(0.25, min(4.0, float(speed)))
+    if tracks is not None or music:
+        if fmt != "gif":
+            return _edit_mix_command(ffmpeg, src, out, start, end, speed, height, tracks or [], music, enc, quality)
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{max(0.0, start):.3f}", "-to", f"{end:.3f}", "-i", src]
     vf = []
     if speed != 1.0:
@@ -341,6 +345,30 @@ def edit_command(ffmpeg: Path, src: Path, out: Path, start: float, end: float, *
     return cmd + ["-movflags", "+faststart", out]
 
 
+def _edit_mix_command(ffmpeg, src, out, start, end, speed, height, tracks, music, enc, quality) -> list:
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{max(0.0, start):.3f}", "-to", f"{end:.3f}", "-i", src]
+    if music:
+        cmd += ["-i", music["path"]]
+    vf = ["null"]
+    if speed != 1.0:
+        vf = [f"setpts=PTS/{speed:.4f}"]
+    if height:
+        vf.append(f"scale=-2:{int(height)}")
+    graph = [f"[0:v]{','.join(vf)}[v]"]
+    g = audio_graph(tracks, music, start, end, speed)
+    if g:
+        graph.append(g[0])
+    cmd += ["-filter_complex", ";".join(graph), "-map", "[v]"]
+    if g:
+        cmd += ["-map", g[1]]
+    cmd += encoder_args(enc, quality) + ["-pix_fmt", "yuv420p"]
+    if g:
+        cmd += ["-c:a", "aac", "-b:a", "160k", "-t", f"{max(0.1, (end - start) / speed):.3f}"]
+    if is_hevc(enc):
+        cmd += ["-tag:v", "hvc1"]
+    return cmd + ["-movflags", "+faststart", out]
+
+
 def export(ffmpeg: Path, src: Path, out: Path, start: float, end: float, **kw) -> Path:
     if end - start < 0.2:
         raise RuntimeError("Zaznaczony fragment jest za krótki.")
@@ -349,6 +377,79 @@ def export(ffmpeg: Path, src: Path, out: Path, start: float, end: float, **kw) -
     if r.returncode != 0 or not out.exists():
         raise RuntimeError("Eksport nie powiódł się: " + (r.stderr or "")[-300:])
     return out
+
+
+def parse_audio_tracks(stderr: str) -> list[dict]:
+    """Z wyjścia `ffmpeg -i`: lista ścieżek audio [{'idx': numer wśród audio, 'title': nazwa}]."""
+    tracks, cur = [], None
+    for line in (stderr or "").splitlines():
+        if re.search(r"Stream #\d+:\d+.*Audio:", line):
+            cur = {"idx": len(tracks), "title": ""}
+            tracks.append(cur)
+        elif re.search(r"Stream #\d+:\d+", line):
+            cur = None
+        elif cur is not None:
+            m = re.match(r"\s+(?:title|handler_name)\s*:\s*(.+)", line)
+            if m and m.group(1).strip() not in ("SoundHandler", "VideoHandler", "Core Media Audio"):
+                cur["title"] = cur["title"] or m.group(1).strip()
+    for t in tracks:
+        t["title"] = t["title"] or ("Dźwięk" if len(tracks) == 1 else f"Ścieżka {t['idx'] + 1}")
+    return tracks
+
+
+def audio_tracks(ffmpeg: Path, f: Path) -> list[dict]:
+    return parse_audio_tracks(_run([ffmpeg, "-hide_banner", "-i", f], 30).stderr)
+
+
+def waveform(ffmpeg: Path, f: Path, width: int = 1600, height: int = 56) -> Optional[Path]:
+    """Obrazek fali dźwięku (ścieżka 1 = miks) do osi czasu edytora."""
+    thumbs_dir().mkdir(parents=True, exist_ok=True)
+    out = thumbs_dir() / (f.stem + ".wave.png")
+    if out.exists() and out.stat().st_mtime >= f.stat().st_mtime:
+        return out
+    fc = f"[0:a:0]aformat=channel_layouts=mono,showwavespic=s={width}x{height}:scale=sqrt:colors=0x64D2FF[w]"
+    r = _run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", f, "-filter_complex", fc, "-map", "[w]", "-frames:v", "1", out], 120)
+    return out if r.returncode == 0 and out.exists() else None
+
+
+def audio_graph(tracks: list, music: Optional[dict], a: float, b: float, speed: float = 1.0, music_input: int = 1) -> Optional[tuple[str, str]]:
+    """Graf filtrów ffmpeg dla dźwięku: wybrane ścieżki klipu (indeks, głośność) + opcjonalna muzyka
+    {'start': sekunda na osi klipu, 'vol': mnożnik}. Zwraca (filtr, etykieta wyjścia) albo None, gdy nic nie ma grać."""
+    parts, labels = [], []
+    sp = atempo_chain(speed) if speed != 1.0 else ""
+    for k, (idx, vol) in enumerate(tracks):
+        chain = [f"volume={max(0.0, vol):.3f}"] + ([sp] if sp else [])
+        parts.append(f"[0:a:{idx}]{','.join(chain)}[t{k}]")
+        labels.append(f"[t{k}]")
+    if music:
+        rel = float(music.get("start", 0.0)) - a
+        chain = [f"atrim=start={max(0.0, -rel):.3f}", "asetpts=PTS-STARTPTS"]
+        if rel > 0:
+            ms = int(rel / max(speed, 0.01) * 1000)
+            chain.append(f"adelay={ms}|{ms}")
+        chain.append(f"volume={max(0.0, float(music.get('vol', 1.0))):.3f}")
+        parts.append(f"[{music_input}:a]{','.join(chain)}[mu]")
+        labels.append("[mu]")
+    if not labels:
+        return None
+    if len(labels) == 1:
+        parts.append(f"{labels[0]}alimiter=limit=0.97[aout]")
+    else:
+        parts.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:normalize=0,alimiter=limit=0.97[aout]")
+    return ";".join(parts), "[aout]"
+
+
+def preview_wav(ffmpeg: Path, src: Path, start: float, end: float, tracks: list, music: Optional[dict], out: Path) -> Optional[Path]:
+    """Plik WAV z dźwiękiem do podglądu w edytorze (od `start`), z aktualnymi głośnościami i muzyką."""
+    g = audio_graph(tracks, music, start, end)
+    if not g:
+        return None
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-i", src]
+    if music:
+        cmd += ["-i", music["path"]]
+    cmd += ["-filter_complex", g[0], "-map", g[1], "-ac", "2", "-ar", "44100", "-t", f"{max(0.1, end - start):.3f}", "-f", "wav", out]
+    r = _run(cmd, 120)
+    return out if r.returncode == 0 and out.exists() else None
 
 
 def has_audio(ffmpeg: Path, f: Path) -> bool:
@@ -369,9 +470,14 @@ def probe_duration(ffmpeg: Path, f: Path) -> float:
     return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else 0.0
 
 
+audio_note = ""          # krótki opis ostatniego doklejania dźwięku (do powiadomienia po zapisie klipu)
+
+
 def attach_app_audio(ffmpeg: Path, video: Path, apps, t_to: float) -> bool:
     """Dokleja do gotowego pliku wideo dźwięk wybranych aplikacji (każda z własną głośnością). Zwraca True, gdy się udało.
     Gdy nic nie było słychać albo coś pójdzie nie tak, plik zostaje bez zmian."""
+    global audio_note
+    audio_note = ""
     try:
         from . import appaudio as aa
         dur = probe_duration(ffmpeg, video)
@@ -382,13 +488,16 @@ def attach_app_audio(ffmpeg: Path, video: Path, apps, t_to: float) -> bool:
             tracks = apps.build_tracks(t_to - dur, t_to, tmp)
             log.info("Dźwięk aplikacji: statusy=%s, ścieżek=%d", apps.status_all(), len(tracks))
             if not tracks:
+                audio_note = "bez dźwięku aplikacji - w tym czasie nic nie grało albo nagrywanie dźwięku nie działa (zobacz Ustawienia → Sprawdź dźwięk)"
                 return False
             out = tmp / "mixed.mp4"
             r = _run(aa.mix_command(ffmpeg, video, tracks, out), 300)
             if r.returncode != 0 or not out.exists() or out.stat().st_size < 1000:
                 log.warning("Miks dźwięku aplikacji nie wyszedł: %s", (r.stderr or "")[-300:])
+                audio_note = "nie udało się dokleić dźwięku (szczegóły w logu)"
                 return False
             os.replace(out, video)
+            audio_note = "z dźwiękiem: " + ", ".join(t[2] for t in tracks)
             return True
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -645,6 +754,8 @@ class Recorder:
         ff = ffmpeg_exe()
         if not ff or self.mode != "replay" or not self.running:
             raise RuntimeError("Powtórka nie jest włączona.")
+        global audio_note
+        audio_note = ""
         t_end = time.time()
         out = save_replay(ff, buffer_dir(), new_clip_path("Powtórka"), self.cfg.get("seconds", 60), bool(self.cfg.get("audio")), is_hevc(self.enc))
         if self.apps and self.apps.active:
