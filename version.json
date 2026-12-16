@@ -1,11 +1,11 @@
 {
-  "version": "4.18.1",
+  "version": "4.19.0",
   "notes": "",
   "package": {
-    "url": "https://github.com/diabel777/aderis-boost.dev/releases/download/v4.18.1/AderisBoost-4.18.1.zip",
-    "sha256": "f675d595153f8a8b3042739603307e85151ce4875a756450e5d249cda2c91a14",
-    "size": 33949251
+    "url": "https://github.com/diabel777/aderis-boost.dev/releases/download/v4.19.0/AderisBoost-4.19.0.zip",
+    "sha256": "5640099d744913145eab7a5e91f278816e3ae2b70c28f8c302cbe4eb029b0300",
+    "size": 33992708
   },
   "download_url": "https://github.com/diabel777/aderis-boost.dev/releases/latest/download/AderisBoost-Setup.exe",
-  "signature": "862f2e1a036ba6cb019d2e01d16f924cf13d9ec2423b05eace81013174b65a11aaf5e32bfc16005337eea4148dcb35dc0971fe78105f4db37b0c741ef2fbab07"
+  "signature": "19d0a67d859f9e86f92a673560762e64cfe0958477418dbd0318d6b0c8315e3536a203334fd5f5631424df3742ff58ac8781f5b9e73d0db4e050a8b20f5e530a"
 }
